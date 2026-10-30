@@ -13,8 +13,8 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use lm_protocol::{
-    AppState, BusId, BusState, CompParams, DeviceInfo, EngineCommand, EngineEvent, EqParams,
-    GateParams, LimiterParams, StripId, StripKind, StripState, Target,
+    AppState, BusId, BusState, CompParams, ControlResponse, DeviceInfo, EngineCommand, EngineEvent,
+    EqParams, GateParams, LimiterParams, StripId, StripKind, StripState, Target,
 };
 use pipewire::context::ContextRc;
 use pipewire::core::CoreRc;
@@ -173,6 +173,8 @@ struct Engine {
     seq: u32,
     /// Whether the 30 Hz drain emits. Off while the window is hidden.
     meters_on: bool,
+    /// A local-control gain write is waiting for the 30 Hz coalesced snapshot.
+    state_pending: bool,
     /// Whether the output taps also measure a spectrum (shared with them).
     spectrum: Arc<AtomicBool>,
     /// The device of ours each program's streams were last linked to. Kept when
@@ -1518,6 +1520,31 @@ impl Engine {
 
     fn handle(&mut self, cmd: EngineCommand) {
         match cmd {
+            EngineCommand::Control(request) => {
+                let result = if self.built {
+                    request.command.resolve(&self.app)
+                } else {
+                    Err("engine not ready".into())
+                };
+                let response = match result {
+                    Ok(command) => {
+                        if let Some(command) = command {
+                            // Gain writes from a controller coalesce into the
+                            // 30 Hz snapshot (flushed even while the GUI is
+                            // hidden); every other command sends its own state
+                            // event, as a GUI-originated change would.
+                            let gain_write = matches!(command, EngineCommand::SetGain { .. });
+                            self.handle(command);
+                            if gain_write {
+                                self.state_pending = true;
+                            }
+                        }
+                        ControlResponse { id: request.id, ok: true, state: Some(self.app.clone()), error: None }
+                    }
+                    Err(error) => ControlResponse { id: request.id, ok: false, state: None, error: Some(error) },
+                };
+                let _ = self.evt_tx.send(EngineEvent::ControlReply(response));
+            }
             EngineCommand::SetGain { target, db } => {
                 match target {
                     Target::Strip { strip } => {
@@ -1534,6 +1561,7 @@ impl Engine {
                 self.apply_gain(target);
                 // No state event: gains stream at rAF rate and the frontend is
                 // optimistic. Still mark dirty so the debounced save picks it up.
+                // Local-control gain writes set state_pending in the Control arm.
                 self.dirty = true;
             }
             EngineCommand::SetMute { target, mute } => {
@@ -2118,6 +2146,7 @@ fn session(
         dirty: false,
         seq: 0,
         meters_on: carry.meters_on,
+        state_pending: false,
         spectrum: carry.spectrum.clone(),
         bus_outputs: HashMap::new(),
         pcm_seen: carry.pcm_seen.clone(),
@@ -2369,6 +2398,12 @@ fn session(
                     e.app.apps = apps;
                     let _ = e.evt_tx.send(EngineEvent::State(e.app.clone()));
                 }
+            }
+            // Coalesced snapshot for local-control gain writes; flushed before
+            // the meters_on early return so a hidden GUI still sees them.
+            if e.built && e.state_pending {
+                e.state_pending = false;
+                e.send_state();
             }
             if !e.built || !e.meters_on {
                 return;

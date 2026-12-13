@@ -926,6 +926,13 @@ fn set_autostart(on: bool) -> Result<(), String> {
 }
 
 fn main() {
+    // WebKitGTK's web process intermittently segfaults inside the NVIDIA EGL
+    // driver during exit (TLS dtors in libnvidia-eglcore). Disabling the
+    // DMA-BUF renderer keeps it off that path; user-set values win.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     // `linuxmeeter ctl …` talks to the running instance and exits; it never
     // starts a second mixer (or GTK).
     let args: Vec<String> = std::env::args().skip(1).collect();

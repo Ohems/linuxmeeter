@@ -28,6 +28,14 @@
       ? "virtual source"
       : (mixer.devices.find((d) => d.nodeName === bus.targetHwKey)?.description ?? bus.targetHwKey ?? "—"),
   );
+  // Channel row for the header: a dead stream (module failed to load) shows
+  // "Error" (0); virtual (B) buses are stereo sources (2); A buses show the
+  // target device's channel count (picker when more than two).
+  let channelCount = $derived.by(() => {
+    if (!bus.online) return 0;
+    if (isVirtual || !bus.targetHwKey) return 2;
+    return mixer.devices.find((d) => d.nodeName === bus.targetHwKey)?.channels ?? 0;
+  });
 </script>
 
 <div class="strip" class:offline={!bus.online}>
@@ -38,7 +46,12 @@
     {deviceDisplay}
     {deviceOptions}
     deviceDisabled={isVirtual}
-    ondevicechange={(v) => mixer.setBusTarget(bus.id, v)}
+    ondevicechange={(v) => mixer.setBusTarget(bus.id, v, null)}
+    {channelCount}
+    channels={bus.channels ?? null}
+    onchannelchange={(v) => {
+      if (bus.targetHwKey) mixer.setBusTarget(bus.id, bus.targetHwKey, v);
+    }}
     onrename={(v) => mixer.rename({ bus: bus.id }, v)}
     nameTitle={`Shortcut id: ${bus.id}`}
     onremove={() => mixer.removeBus(bus.id)}
@@ -94,7 +107,7 @@
   </div>
   <GrMeter
     key={`bp:${bus.id}`}
-    width={78}
+    width={110}
     deps={[bus.gainDb, bus.limiter.thresholdDb, bus.limiter.enabled, bus.mute]}
     reduction={(pre) => (bus.mute ? 0 : limiterReduction(pre, bus.gainDb, bus.limiter.thresholdDb, bus.limiter.enabled))}
   />

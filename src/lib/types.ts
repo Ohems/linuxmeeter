@@ -49,12 +49,22 @@ export interface EqParams {
   color: EqBand[];
 }
 
+/** Wire value for "no channel / unlinked side" (the UI's `[-]`); matches
+ * `lm_protocol::CH_NULL` (u32::MAX) on the Rust side. */
+export const CH_NULL = 4294967295;
+
+/** A channel pair as 0-based indices; a `null` side is unlinked, `null`
+ * pair = default first pair. */
+export type ChannelPair = [number | null, number | null] | null;
+
 export interface StripState {
   id: number;
   kind: StripKind;
   label: string;
   /** Stable PipeWire identity (node.name) for hardware strips. */
   hwKey: string | null;
+  /** Which two channels of the hardware device this strip captures, 0-based (null = channels 1–2). */
+  channels?: ChannelPair;
   online: boolean;
   gainDb: number;
   mute: boolean;
@@ -69,6 +79,8 @@ export interface BusState {
   id: BusId;
   label: string;
   targetHwKey: string | null;
+  /** Which two channels of the target device this bus plays to, 0-based (null = channels 1–2). */
+  channels?: ChannelPair;
   online: boolean;
   gainDb: number;
   mute: boolean;

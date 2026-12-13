@@ -4,7 +4,7 @@
  * backend. Continuous controls (fader drags) throttle IPC to one call per
  * animation frame, with a guaranteed final send.
  */
-import type { AppState, BusId, BusState, StripKind, CompParams, DeviceInfo, EqParams, GateParams, LimiterParams, StripState } from "../types";
+import { CH_NULL, type AppState, type BusId, type BusState, type ChannelPair, type StripKind, type CompParams, type DeviceInfo, type EqParams, type GateParams, type LimiterParams, type StripState } from "../types";
 import { ipc, type Target } from "../ipc";
 import { ingestFrame } from "./meters";
 
@@ -68,6 +68,12 @@ class MixerStore {
     } else {
       this.strips = s.strips;
       this.buses = s.buses;
+    }
+    // Rust sends CH_NULL (u32::MAX) for an unlinked side; TS uses null.
+    for (const t of [...this.strips, ...this.buses]) {
+      if (t.channels && t.channels !== null) {
+        t.channels = [t.channels[0] === CH_NULL ? null : t.channels[0], t.channels[1] === CH_NULL ? null : t.channels[1]];
+      }
     }
     this.devices = s.devices;
     this.profileName = s.profileName;
@@ -166,16 +172,22 @@ class MixerStore {
     void ipc.setLimiterParams(bus, params);
   }
 
-  setStripDevice(stripId: number, hwKey: string): void {
+  setStripDevice(stripId: number, hwKey: string, channels?: ChannelPair): void {
     const s = this.strip(stripId);
-    if (s) s.hwKey = hwKey;
-    void ipc.setStripDevice(stripId, hwKey);
+    if (s) {
+      s.hwKey = hwKey;
+      if (channels !== undefined) s.channels = channels;
+    }
+    void ipc.setStripDevice(stripId, hwKey, channels);
   }
 
-  setBusTarget(bus: BusId, hwKey: string): void {
+  setBusTarget(bus: BusId, hwKey: string, channels?: ChannelPair): void {
     const b = this.bus(bus);
-    if (b) b.targetHwKey = hwKey;
-    void ipc.setBusTarget(bus, hwKey);
+    if (b) {
+      b.targetHwKey = hwKey;
+      if (channels !== undefined) b.channels = channels;
+    }
+    void ipc.setBusTarget(bus, hwKey, channels);
   }
 
   rename(target: Target, label: string): void {

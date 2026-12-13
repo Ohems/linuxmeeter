@@ -86,6 +86,8 @@ const state: AppState = {
     { nodeName: "alsa_input.usb-046d_HD_Pro_Webcam_C920", description: "C920 Webcam Mic", mediaClass: "Audio/Source", serial: 45, channels: 2 },
     { nodeName: "alsa_output.pci-0000_2f_00.1.hdmi-stereo", description: "HDMI / DisplayPort", mediaClass: "Audio/Sink", serial: 65, channels: 2 },
     { nodeName: "alsa_output.usb-ZOOM_Corporation_UAC-2", description: "ZOOM UAC-2", mediaClass: "Audio/Sink", serial: 66, channels: 2 },
+    { nodeName: "alsa_input.usb-Generic_USB_Audio_Interface-00.pro", description: "USB Audio Interface (16 in)", mediaClass: "Audio/Source", serial: 71, channels: 16 },
+    { nodeName: "alsa_output.usb-Generic_USB_Audio_Interface-00.pro", description: "USB Audio Interface (8 out)", mediaClass: "Audio/Sink", serial: 72, channels: 8 },
   ],
 };
 
@@ -228,14 +230,20 @@ export const mockIpc: Ipc = {
     if (b) b.limiter = { ...params };
     return Promise.resolve();
   },
-  setStripDevice: (stripId, hwKey) => {
+  setStripDevice: (stripId, hwKey, channels) => {
     const s = findStrip(stripId);
-    if (s) s.hwKey = hwKey;
+    if (s) {
+      s.hwKey = hwKey;
+      if (channels !== undefined) s.channels = channels;
+    }
     return Promise.resolve();
   },
-  setBusTarget: (bus, hwKey) => {
+  setBusTarget: (bus, hwKey, channels) => {
     const b = state.buses.find((x) => x.id === bus);
-    if (b) b.targetHwKey = hwKey;
+    if (b) {
+      b.targetHwKey = hwKey;
+      if (channels !== undefined) b.channels = channels;
+    }
     return Promise.resolve();
   },
   setDefaultOutput: (on) => {

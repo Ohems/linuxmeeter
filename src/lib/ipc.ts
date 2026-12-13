@@ -3,7 +3,7 @@
  * In a browser (no Tauri runtime) or with VITE_MOCK=1 the mock backend is
  * used, so `pnpm dev` gives a fully animated console for design iteration.
  */
-import type { AppState, BusId, StripKind, CompParams, EqParams, GateParams, LimiterParams, MeterFrame } from "./types";
+import { CH_NULL, type AppState, type BusId, type ChannelPair, type StripKind, type CompParams, type EqParams, type GateParams, type LimiterParams, type MeterFrame } from "./types";
 import { mockIpc } from "./mock";
 
 export type Target = { strip: number } | { bus: BusId };
@@ -69,8 +69,8 @@ export interface Ipc {
   setLimiterParams(bus: BusId, params: LimiterParams): Promise<void>;
   /** Output EQ of an A bus (speaker / headphone correction). */
   setBusEqParams(bus: BusId, params: EqParams): Promise<void>;
-  setStripDevice(stripId: number, hwKey: string): Promise<void>;
-  setBusTarget(bus: BusId, hwKey: string): Promise<void>;
+  setStripDevice(stripId: number, hwKey: string, channels?: ChannelPair): Promise<void>;
+  setBusTarget(bus: BusId, hwKey: string, channels?: ChannelPair): Promise<void>;
   setDefaultOutput(on: boolean): Promise<void>;
   /** Rename a strip or bus — also renames the PipeWire device other programs see. */
   rename(target: Target, label: string): Promise<void>;
@@ -133,6 +133,12 @@ export interface Ipc {
 export const IS_TAURI = "__TAURI_INTERNALS__" in window;
 export const IS_MOCK = !!import.meta.env.VITE_MOCK || !IS_TAURI;
 
+/** TS `null` side → the Rust CH_NULL sentinel (u32::MAX). */
+function toWire(channels: ChannelPair | undefined): [number, number] | null {
+  if (channels == null) return null;
+  return [channels[0] ?? CH_NULL, channels[1] ?? CH_NULL];
+}
+
 function tauriIpc(): Ipc {
   // Dynamic import keeps @tauri-apps/api out of the browser mock path.
   const core = import("@tauri-apps/api/core");
@@ -151,8 +157,8 @@ function tauriIpc(): Ipc {
     setEqParams: (stripId, params) => invoke("set_eq_params", { stripId, params }),
     setBusEqParams: (bus, params) => invoke("set_bus_eq_params", { bus, params }),
     setLimiterParams: (bus, params) => invoke("set_limiter_params", { bus, params }),
-    setStripDevice: (stripId, hwKey) => invoke("set_strip_device", { stripId, hwKey }),
-    setBusTarget: (bus, hwKey) => invoke("set_bus_target", { bus, hwKey }),
+    setStripDevice: (stripId, hwKey, channels) => invoke("set_strip_device", { stripId, hwKey, channels: toWire(channels) }),
+    setBusTarget: (bus, hwKey, channels) => invoke("set_bus_target", { bus, hwKey, channels: toWire(channels) }),
     setDefaultOutput: (on) => invoke("set_default_output", { on }),
     rename: (target, label) => invoke("rename", { target, label }),
     loadProfile: (name) => invoke("load_profile", { name }),

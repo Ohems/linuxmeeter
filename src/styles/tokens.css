@@ -35,7 +35,9 @@
 
   /* ---- layout ---- */
   --strip-w: 128px;
-  --bus-w: 96px;
+  /* Buses are as wide as input strips: the device + L/R channel selectors
+     need the same room. */
+  --bus-w: var(--strip-w);
   --fader-h: 200px;
   --topbar-h: 40px;
 

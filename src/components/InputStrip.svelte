@@ -27,6 +27,14 @@
       ? (mixer.devices.find((d) => d.nodeName === strip.hwKey)?.description ?? strip.hwKey ?? "—")
       : `lm.strip.${strip.id}`,
   );
+  // Channel row for the header: a dead stream (module failed to load) shows
+  // "Error" (0); virtual strips are stereo streams (2); hardware strips show
+  // the selected device's channel count (picker when more than two).
+  let channelCount = $derived.by(() => {
+    if (!strip.online) return 0;
+    if (strip.kind !== "hardware" || !strip.hwKey) return 2;
+    return mixer.devices.find((d) => d.nodeName === strip.hwKey)?.channels ?? 0;
+  });
 </script>
 
 <div class="strip" class:offline={!strip.online}>
@@ -36,7 +44,12 @@
     {deviceDisplay}
     {deviceOptions}
     deviceDisabled={strip.kind === "virtual"}
-    ondevicechange={(v) => mixer.setStripDevice(strip.id, v)}
+    ondevicechange={(v) => mixer.setStripDevice(strip.id, v, null)}
+    {channelCount}
+    channels={strip.channels ?? null}
+    onchannelchange={(v) => {
+      if (strip.hwKey) mixer.setStripDevice(strip.id, strip.hwKey, v);
+    }}
     onrename={(v) => mixer.rename({ strip: strip.id }, v)}
     nameTitle={`Shortcut id: strip:${strip.id}`}
     onremove={() => mixer.removeStrip(strip.id)}

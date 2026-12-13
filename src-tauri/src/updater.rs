@@ -1,6 +1,6 @@
 //! In-app updates from this fork's GitHub releases.
 //!
-//! Two channels: "stable" (the numbered releases, compared by version) and
+//! Three channels: "stable" (the numbered releases, compared by version),
 //! "edge" (the rolling pre-release every push to main refreshes, compared by
 //! commit — each platform has its own `linuxmeeter-edge-<platform>.sha` so a
 //! half-finished CI run never offers a package that is not there yet).
@@ -36,6 +36,8 @@ pub const BUILD_VERSION: &str = env!("LM_BUILD_VERSION");
 pub enum Channel {
     Stable,
     Edge,
+    /// No update checks at all.
+    Disabled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +169,19 @@ pub fn version_key(v: &str) -> Vec<u64> {
 }
 
 pub async fn check(channel: Channel) -> Result<UpdateInfo, String> {
+    // Disabled: never touch the network.
+    if channel == Channel::Disabled {
+        return Ok(UpdateInfo {
+            channel,
+            platform: Platform::detect(),
+            current_version: BUILD_VERSION.to_string(),
+            current_sha: BUILD_SHA.to_string(),
+            available: false,
+            latest: String::new(),
+            release_url: format!("https://github.com/{REPO}/releases"),
+            asset: None,
+        });
+    }
     let platform = Platform::detect();
     let http = client()?;
     let releases: Vec<GhRelease> = http
@@ -211,6 +226,7 @@ pub async fn check(channel: Channel) -> Result<UpdateInfo, String> {
                 .find(|a| platform.matches_stable_asset(&a.name))
                 .map(to_asset);
         }
+        Channel::Disabled => unreachable!("handled by the early return above"),
         Channel::Edge => {
             let Some(rel) = releases.iter().find(|r| r.tag_name == "edge") else {
                 return Ok(info);
@@ -702,7 +718,7 @@ mod live {
     #[test]
     #[ignore = "network"]
     fn live_check() {
-        for ch in [super::Channel::Stable, super::Channel::Edge] {
+        for ch in [super::Channel::Stable, super::Channel::Edge, super::Channel::Disabled] {
             let r = tauri::async_runtime::block_on(super::check(ch));
             println!("{ch:?}: {r:#?}");
             let info = r.expect("check");

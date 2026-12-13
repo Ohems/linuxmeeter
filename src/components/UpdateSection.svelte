@@ -16,7 +16,7 @@
     void (async () => {
       [version, sha] = await ipc.getBuildInfo();
       channel = await ipc.getUpdateChannel();
-      await check();
+      if (channel !== "disabled") await check();
     })();
     return off;
   });
@@ -37,7 +37,13 @@
   function setChannel(c: UpdateChannel) {
     if (c === channel || installing) return;
     channel = c;
-    void check();
+    if (c === "disabled") {
+      // Persist only — no update check while updates are off.
+      info = null;
+      void ipc.setUpdateChannel(c);
+    } else {
+      void check();
+    }
   }
 
   async function install() {
@@ -70,11 +76,16 @@
     <button class:active={channel === "edge"} role="radio" aria-checked={channel === "edge"} title="Every push to main, as soon as it is built (newest, least tested)" onclick={() => setChannel("edge")}>
       EVERY PUSH
     </button>
+    <button class:active={channel === "disabled"} role="radio" aria-checked={channel === "disabled"} title="Never check for updates" onclick={() => setChannel("disabled")}>
+      DISABLED
+    </button>
   </div>
 </div>
 <div class="status">
   {#if installing}
     <span class="msg">{progress}</span>
+  {:else if channel === "disabled"}
+    <span class="msg dim">Updates are off — no checks are made.</span>
   {:else if checking}
     <span class="msg dim">Checking…</span>
   {:else if error}
@@ -133,9 +144,11 @@
   .seg button:first-child {
     border-radius: 2px 0 0 2px;
   }
+  .seg button:not(:first-child) {
+    border-left: none;
+  }
   .seg button:last-child {
     border-radius: 0 2px 2px 0;
-    border-left: none;
   }
   .seg button.active {
     background: var(--accent-glow);

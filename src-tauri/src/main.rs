@@ -490,6 +490,12 @@ fn get_update_channel() -> updater::Channel {
     settings::get().update_channel
 }
 
+/// Save the update channel without checking (used for "disabled").
+#[tauri::command]
+fn set_update_channel(channel: updater::Channel) -> Result<(), String> {
+    settings::update(|s| s.update_channel = channel)
+}
+
 /// Download + install `asset`, then restart into the new version. Progress
 /// goes out as `update_progress` events.
 #[tauri::command]
@@ -1072,6 +1078,7 @@ fn main() {
             set_mic_tone,
             check_update,
             get_update_channel,
+            set_update_channel,
             get_build_info,
             open_release_page,
             set_remote,

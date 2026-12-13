@@ -14,7 +14,7 @@ pub struct Settings {
     /// Warning tone when the microphones are muted or go live.
     #[serde(default = "yes")]
     pub mic_tone: bool,
-    /// Update channel: "stable" (releases) or "edge" (every push to main).
+    /// Update channel: "stable" (releases), "edge" (every push to main) or "disabled".
     #[serde(default = "stable")]
     pub update_channel: crate::updater::Channel,
     /// Phone remote: on/off, port, and the key in its URL / QR code.

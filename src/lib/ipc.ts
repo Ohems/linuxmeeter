@@ -35,7 +35,7 @@ export interface RemoteInfo {
   error: string | null;
 }
 
-export type UpdateChannel = "stable" | "edge";
+export type UpdateChannel = "stable" | "edge" | "disabled";
 export interface UpdateAsset {
   name: string;
   url: string;
@@ -104,6 +104,8 @@ export interface Ipc {
   /** This build: [version, commit sha]. */
   getBuildInfo(): Promise<[string, string]>;
   getUpdateChannel(): Promise<UpdateChannel>;
+  /** Save the update channel without checking for an update. */
+  setUpdateChannel(channel: UpdateChannel): Promise<void>;
   /** Checks GitHub (and remembers the channel). */
   checkUpdate(channel: UpdateChannel): Promise<UpdateInfo>;
   /** Download, install (password prompt), restart. Resolves only on failure paths. */
@@ -184,6 +186,7 @@ function tauriIpc(): Ipc {
     },
     getBuildInfo: () => invoke("get_build_info"),
     getUpdateChannel: () => invoke("get_update_channel"),
+    setUpdateChannel: (channel) => invoke("set_update_channel", { channel }),
     checkUpdate: (channel) => invoke("check_update", { channel }),
     installUpdate: (platform, asset) => invoke("install_update", { platform, asset }),
     onUpdateProgress: (cb) => {

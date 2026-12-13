@@ -5,7 +5,7 @@
  * design iteration feels like the real app.
  */
 import type { AppState, BusId, MeterFrame, StripState } from "./types";
-import type { ClockProblem, Ipc, Target } from "./ipc";
+import type { ClockProblem, Ipc, Target, UpdateInfo } from "./ipc";
 import { powerSum } from "./utils/db";
 import { BUS_IDS, isHardwareBus } from "./types";
 
@@ -106,7 +106,7 @@ function findStrip(id: number): StripState | undefined {
 let mockAutostart = false;
 let mockNotifications = true;
 let mockMicTone = true;
-let mockChannel: "stable" | "edge" = "stable";
+let mockChannel: "stable" | "edge" | "disabled" = "stable";
 const updateSubs = new Set<(text: string) => void>();
 let mockRemoteOn = false;
 let mockLeaders: string[] = [];
@@ -357,8 +357,25 @@ export const mockIpc: Ipc = {
   onShortcutsChanged: () => () => {},
   getBuildInfo: () => Promise.resolve(["0.4.1.r60", "4cc88db95a37bcc53fb88e3edf709bb539fa5e9f"] as [string, string]),
   getUpdateChannel: () => Promise.resolve(mockChannel),
+  setUpdateChannel: (channel) => {
+    mockChannel = channel;
+    return Promise.resolve();
+  },
   checkUpdate: (channel) => {
     mockChannel = channel;
+    if (channel === "disabled") {
+      const info: UpdateInfo = {
+        channel,
+        platform: "arch",
+        currentVersion: "0.4.1.r60",
+        currentSha: "4cc88db95a37bcc53fb88e3edf709bb539fa5e9f",
+        available: false,
+        latest: "",
+        releaseUrl: "https://github.com/Schnubbirunkel/linuxmeeter/releases",
+        asset: null,
+      };
+      return Promise.resolve(info);
+    }
     return new Promise((r) =>
       setTimeout(
         () =>

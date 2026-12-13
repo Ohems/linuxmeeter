@@ -167,9 +167,15 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
 }
 
 /// Module args for a hardware input strip: captures from an existing source
-/// node (`hw_target` = its `node.name`), processed through the same
-/// gate → comp → EQ graph. Output appears as `<strip_name>.out`.
-pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str) -> String {
+/// node, processed through the same gate → comp → EQ graph. Output appears as
+/// `<strip_name>.out`.
+///
+/// The capture stream is passive and does NOT set `target.object`: the engine
+/// links the chosen device (and channel pair) to `<strip_name>.cap` itself via
+/// the LinkManager — the same way A-bus outputs are linked. Left to the
+/// session manager, `target.object` would always link the device's first
+/// channel pair, ignoring the strip's channel selection.
+pub fn hardware_strip_args(strip_name: &str, label: &str) -> String {
     json!({
         "node.description": label,
         "media.name": label,
@@ -192,9 +198,9 @@ pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str) -> St
             "node.name": format!("{strip_name}.cap"),
             "node.description": format!("{label} (capture)"),
             "audio.position": [ "FL", "FR" ],
-            "target.object": hw_target,
             "stream.capture.sink": false,
-            "node.dont-reconnect": true,
+            "node.autoconnect": false,
+            "node.passive": true,
             "node.virtual": true,
             "state.restore-props": false,
         },
@@ -303,7 +309,7 @@ mod tests {
         vec![
             ("virtual strip", virtual_strip_args("lm.strip.1", "System", false)),
             ("virtual strip autoconnected", virtual_strip_args("lm.strip.1", "System", true)),
-            ("hardware strip", hardware_strip_args("lm.strip.2", "Mic", "alsa_input.usb-foo")),
+            ("hardware strip", hardware_strip_args("lm.strip.2", "Mic")),
             ("A bus", bus_args("lm.bus.a1", "Speakers", Some("alsa_output.usb-foo"))),
             ("B bus", bus_args("lm.bus.b1", "Stream Mic", None)),
         ]
@@ -352,11 +358,17 @@ mod tests {
         assert_eq!(v["playback.props"]["media.class"], "Stream/Output/Audio");
     }
 
+    /// The capture stream must NOT name a target: the engine links the chosen
+    /// device (and channel pair) to `.cap` itself, so the strip's channel
+    /// selection actually reaches the captured audio. A `target.object` here
+    /// would make the session manager link the device's first pair instead.
     #[test]
-    fn hardware_strip_captures_from_its_target() {
-        let v = parse(&hardware_strip_args("lm.strip.1", "Mic", "alsa_input.usb-zoom"));
+    fn hardware_strip_capture_is_linked_by_the_engine() {
+        let v = parse(&hardware_strip_args("lm.strip.1", "Mic"));
         assert_eq!(v["capture.props"]["node.name"], "lm.strip.1.cap");
-        assert_eq!(v["capture.props"]["target.object"], "alsa_input.usb-zoom");
+        assert!(v["capture.props"].get("target.object").is_none(), "the engine links it, not WirePlumber");
+        assert_eq!(v["capture.props"]["node.autoconnect"], Value::Bool(false));
+        assert_eq!(v["capture.props"]["node.passive"], Value::Bool(true));
         assert_eq!(v["capture.props"]["stream.capture.sink"], Value::Bool(false), "capture the source, not its monitor");
         assert_eq!(v["playback.props"]["node.name"], "lm.strip.1.out");
     }
@@ -379,7 +391,7 @@ mod tests {
     fn strip_outputs_do_not_autoconnect() {
         for args in [
             virtual_strip_args("lm.strip.1", "System", false),
-            hardware_strip_args("lm.strip.2", "Mic", "alsa_input.usb-foo"),
+            hardware_strip_args("lm.strip.2", "Mic"),
         ] {
             let v = parse(&args);
             assert_eq!(v["playback.props"]["node.autoconnect"], Value::Bool(false));

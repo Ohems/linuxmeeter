@@ -268,6 +268,10 @@ impl Default for LimiterParams {
     }
 }
 
+/// Channel selector value meaning "no channel / unlinked side" (the UI's
+/// `[-]`). TOML has no null, so the sentinel is a plain integer.
+pub const CH_NULL: u32 = u32::MAX;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StripState {
@@ -276,6 +280,14 @@ pub struct StripState {
     pub label: String,
     /// Stable PipeWire identity (`node.name`) of the hardware source, for Hardware strips.
     pub hw_key: Option<String>,
+    /// Which two channels of the hardware source this strip captures, as
+    /// 0-based indices into the device's channel order (Pro Audio `AUXn`).
+    /// `None` = the first pair (channels 1–2). Any `[a, b]` is allowed, e.g.
+    /// `[1, 5]` = channels 2 and 6; `[k, k]` = channel k+1 as mono;
+    /// [`CH_NULL`] on a side leaves that side of the stereo node unlinked
+    /// (`[1, CH_NULL]` = left only).
+    #[serde(default)]
+    pub channels: Option<[u32; 2]>,
     pub online: bool,
     pub gain_db: f32,
     pub mute: bool,
@@ -315,6 +327,13 @@ pub struct BusState {
     pub label: String,
     /// `node.name` of the hardware sink this bus feeds (A buses). None = virtual source (B buses).
     pub target_hw_key: Option<String>,
+    /// Which two channels of the target sink this bus plays to, as 0-based
+    /// indices into the device's channel order. `None` = the first pair.
+    /// Any `[a, b]` is allowed, e.g. `[1, 5]` = channels 2 and 6; `[k, k]` =
+    /// channel k+1 on both sides (mono); [`CH_NULL`] on a side leaves that
+    /// side unlinked (`[1, CH_NULL]` = left only).
+    #[serde(default)]
+    pub channels: Option<[u32; 2]>,
     pub online: bool,
     pub gain_db: f32,
     pub mute: bool,
@@ -442,18 +461,22 @@ pub enum EngineCommand {
         params: EqParams,
     },
     /// Point a hardware strip at a different capture device (module reload).
+    /// `channels` picks the device's channel pair to capture (None = first pair).
     SetStripDevice {
         strip: StripId,
         hw_key: String,
+        channels: Option<[u32; 2]>,
     },
     /// Set (or clear) the profile's main hardware output for the volume keys.
     SetVolumeDevice {
         node: Option<String>,
     },
     /// Point an A-bus at a different output device (module reload).
+    /// `channels` picks the device's channel pair to play to (None = first pair).
     SetBusTarget {
         bus: BusId,
         hw_key: String,
+        channels: Option<[u32; 2]>,
     },
     /// Make the System strip the system-wide default output (VoiceMeeter
     /// style: all desktop audio flows through the mixer), or restore the
@@ -638,6 +661,7 @@ mod tests {
             kind,
             label: "Test".into(),
             hw_key: None,
+            channels: None,
             online: true,
             gain_db: 0.0,
             mute: false,
@@ -654,6 +678,7 @@ mod tests {
             id,
             label: "Test".into(),
             target_hw_key: target.map(String::from),
+            channels: None,
             online: true,
             gain_db: 0.0,
             mute: false,

@@ -60,6 +60,7 @@ pub fn carry_bus_targets(p: &mut Profile, running: &[BusState]) {
     for b in p.buses.iter_mut().filter(|b| b.target_hw_key.is_some()) {
         if let Some(r) = hw().find(|r| r.id == b.id).or_else(|| hw().find(|r| r.label == b.label)) {
             b.target_hw_key = r.target_hw_key.clone();
+            b.channels = r.channels;
         }
     }
 }
@@ -191,6 +192,7 @@ mod tests {
             kind,
             label: "Test".into(),
             hw_key: (kind == StripKind::Hardware).then(|| "alsa_input.usb-foo".to_string()),
+            channels: None,
             online: true,
             gain_db: -6.0,
             mute: false,
@@ -211,6 +213,7 @@ mod tests {
                 id: BusId::A1,
                 label: "Speakers".into(),
                 target_hw_key: Some("alsa_output.hdmi".into()),
+                channels: None,
                 online: false,
                 gain_db: 0.0,
                 mute: false,
@@ -251,6 +254,7 @@ mod tests {
             id,
             label: label.into(),
             target_hw_key: target.map(String::from),
+            channels: None,
             online: true,
             gain_db: 0.0,
             mute: false,
@@ -360,6 +364,8 @@ mod tests {
         p.strips[0].routes.insert(BusId::B1, true);
         p.strips[0].gate.enabled = true;
         p.strips[0].gate.threshold_db = -33.0;
+        p.strips[0].channels = Some([2, 3]);
+        p.buses[0].channels = Some([4, lm_protocol::CH_NULL]);
 
         let text = toml::to_string_pretty(&p).expect("serialize");
         let back: Profile = toml::from_str(&text).expect("deserialize");
@@ -368,6 +374,8 @@ mod tests {
         assert_eq!(back.strips[0].gain_db, -13.5);
         assert_eq!(back.strips[0].routes[&BusId::B1], true);
         assert_eq!(back.strips[0].gate.threshold_db, -33.0);
+        assert_eq!(back.strips[0].channels, Some([2, 3]));
+        assert_eq!(back.buses[0].channels, Some([4, lm_protocol::CH_NULL]));
         assert_eq!(back.strips[0].hw_key.as_deref(), Some("alsa_input.usb-foo"));
         assert_eq!(
             back.buses[0].target_hw_key.as_deref(),
@@ -430,6 +438,10 @@ releaseMs = 50.0
         let mut back: Profile = toml::from_str(OLD).expect("eq must be #[serde(default)]");
         assert_eq!(back.strips[0].label, "System");
         assert_eq!(back.strips[0].gain_db, -6.0);
+        // Profiles written before channel selection existed load with the
+        // default (first channel pair).
+        assert_eq!(back.strips[0].channels, None);
+        assert_eq!(back.buses[0].channels, None);
         sanitize(&mut back);
         assert_eq!(
             back.strips[0].eq.bands.len(),

@@ -149,8 +149,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 if let Some(src) = hw_source {
                     tracing::info!("hardware strip capturing from {src}");
-                    let hw = load(&hardware_strip_args("lm.strip.hw1", "LM Mic", &src)).expect("hw strip");
+                    let hw = load(&hardware_strip_args("lm.strip.hw1", "LM Mic")).expect("hw strip");
                     a.modules.push(hw);
+                    // The capture stream is targetless; the engine links the
+                    // device to `.cap` itself.
+                    a.links.set_route(&src, "lm.strip.hw1.cap", true);
                     a.links.set_route("lm.strip.hw1.out", B1_IN, true);
                 }
 

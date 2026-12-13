@@ -24,10 +24,10 @@ use pipewire::proxy::Listener as ProxyListener;
 use pipewire::types::ObjectType;
 
 use crate::filterchain::{bus_args, hardware_strip_args, virtual_strip_args, LoadedModule};
-use crate::links::LinkManager;
+use crate::links::{LinkManager, Route};
 use crate::meter::{MeterTap, SILENT_DB};
 use crate::params;
-use crate::registry::{parse, GraphModel};
+use crate::registry::{parse, GraphModel, PortDirection};
 
 /// Most input strips a mixer can have (each is a filter-chain with three LV2 plugins).
 pub const MAX_STRIPS: usize = 16;
@@ -66,7 +66,7 @@ struct Engine {
     /// bus's summed mix (limiter display). Linked by `sync_pre_taps`.
     pre_strip_taps: HashMap<StripId, MeterTap>,
     pre_bus_taps: HashMap<BusId, MeterTap>,
-    pre_routes: HashSet<(String, String)>,
+    pre_routes: HashSet<Route>,
     /// Warning tones still playing.
     beeps: Vec<crate::beep::Beep>,
     /// Control-node name -> bound proxy (Props target for volume/mute/DSP).
@@ -90,7 +90,7 @@ struct Engine {
     /// A bus -> (its output node, the sink it is linked to). The A buses'
     /// outputs are linked by our LinkManager, not the session manager, so they
     /// never land on a fallback device and re-link when theirs comes back.
-    bus_outputs: HashMap<BusId, (String, String)>,
+    bus_outputs: HashMap<BusId, Route>,
     /// ALSA PCM device of every sink seen this run, so a bus target that is
     /// gone (its card switched profile) still finds the same physical output.
     pcm_seen: HashMap<String, u32>,
@@ -141,13 +141,26 @@ impl Engine {
                 (n.media_class == "Audio/Sink" || n.media_class == "Audio/Source")
                     && (n.name.starts_with("alsa_") || n.name.starts_with("bluez_"))
             })
-            .map(|n| DeviceInfo {
-                node_name: n.name.clone(),
-                description: n.description.clone(),
-                media_class: n.media_class.clone(),
-                serial: n.serial,
-                channels: 2,
-                id: n.id,
+            .map(|n| {
+                // Real channel count from the live ports: sinks expose input
+                // ports, sources output ports. A multi-channel interface
+                // (Pro Audio: AUX0…AUXn) shows its full channel count here,
+                // which the UI uses to offer channel-pair selection.
+                let direction = if n.media_class == "Audio/Sink" {
+                    PortDirection::In
+                } else {
+                    PortDirection::Out
+                };
+                let channels =
+                    self.model.node_ports(n.id, direction).len().max(1) as u32;
+                DeviceInfo {
+                    node_name: n.name.clone(),
+                    description: n.description.clone(),
+                    media_class: n.media_class.clone(),
+                    serial: n.serial,
+                    channels,
+                    id: n.id,
+                }
             })
             .collect();
         devices.sort_by(|a, b| a.node_name.cmp(&b.node_name));
@@ -211,6 +224,7 @@ impl Engine {
                 kind: StripKind::Hardware,
                 label: "Mic".into(),
                 hw_key: Some(src.clone()),
+                channels: None,
                 online: true,
                 gain_db: 0.0,
                 mute: false,
@@ -232,6 +246,7 @@ impl Engine {
                 kind: StripKind::Virtual,
                 label: label.into(),
                 hw_key: None,
+                channels: None,
                 online: true,
                 gain_db: 0.0,
                 mute: false,
@@ -305,6 +320,7 @@ impl Engine {
         self.built = true;
         self.sync_pre_taps();
         self.reconcile();
+        self.sync_online();
         if self.app.take_default_output {
             self.apply_default_output(true);
         }
@@ -319,16 +335,23 @@ impl Engine {
 
     fn load_strip_module(&mut self, strip: &StripState) {
         let args = match (&strip.kind, &strip.hw_key) {
-            (StripKind::Hardware, Some(hw)) => {
-                hardware_strip_args(&strip.node_base(), &strip.label, hw)
-            }
+            // No target in the capture props: the engine links the device
+            // (and channel pair) to `.cap` itself — see sync_pre_taps.
+            (StripKind::Hardware, Some(_)) => hardware_strip_args(&strip.node_base(), &strip.label),
             _ => virtual_strip_args(&strip.node_base(), &strip.label, false),
         };
         match LoadedModule::load(&self.context, "libpipewire-module-filter-chain", &args) {
             Ok(m) => {
                 self.strip_modules.insert(strip.id, m);
             }
-            Err(e) => tracing::error!("strip {} failed to load: {e}", strip.label),
+            Err(e) => {
+                tracing::error!("strip {} failed to load: {e}", strip.label);
+                // The node will never appear; mark the strip offline so the
+                // UI shows an error badge instead of a channel picker.
+                if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip.id) {
+                    s.online = false;
+                }
+            }
         }
         self.wanted_controls.insert(strip.control_node());
     }
@@ -339,7 +362,12 @@ impl Engine {
             Ok(m) => {
                 self.bus_modules.insert(b.id, m);
             }
-            Err(e) => tracing::error!("bus {:?} failed to load: {e}", b.id),
+            Err(e) => {
+                tracing::error!("bus {:?} failed to load: {e}", b.id);
+                if let Some(x) = self.app.buses.iter_mut().find(|x| x.id == b.id) {
+                    x.online = false;
+                }
+            }
         }
         self.wanted_controls.insert(b.in_node());
     }
@@ -657,6 +685,7 @@ impl Engine {
             kind,
             label,
             hw_key,
+            channels: None,
             online,
             gain_db: 0.0,
             mute: false,
@@ -788,6 +817,41 @@ impl Engine {
     /// a virtual strip's sink (its monitor ports), a hardware strip's
     /// device, and every strip routed into a bus. Diffed, so it is cheap to
     /// call after any change to strips, buses, devices or routes.
+    /// A strip/bus is online iff the node its module should have created is
+    /// in the graph. Hardware strips additionally need their capture device.
+    /// Returns true if any flag changed. (A module whose DSP dependencies are
+    /// missing fails to load, so its node never appears -> offline.)
+    fn sync_online(&mut self) -> bool {
+        let mut changed = false;
+        for s in &mut self.app.strips {
+            let online = match s.kind {
+                // Hardware strip: capture device present AND its own module
+                // node (`.cap`) alive.
+                StripKind::Hardware => {
+                    s.hw_key
+                        .as_deref()
+                        .is_some_and(|k| self.model.node_by_name(k).is_some())
+                        && self.model.node_by_name(&s.control_node()).is_some()
+                }
+                StripKind::Virtual => self.model.node_by_name(&s.node_base()).is_some(),
+            };
+            if s.online != online {
+                s.online = online;
+                changed = true;
+            }
+        }
+        for b in &mut self.app.buses {
+            // A buses have a `.in` mix node; B buses are the source node itself.
+            let node = if b.target_hw_key.is_some() { b.in_node() } else { b.node_base() };
+            let online = self.model.node_by_name(&node).is_some();
+            if b.online != online {
+                b.online = online;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn sync_pre_taps(&mut self) {
         let strip_ids: HashSet<StripId> = self.app.strips.iter().map(|s| s.id).collect();
         let bus_ids: HashSet<BusId> = self.app.buses.iter().map(|b| b.id).collect();
@@ -814,17 +878,36 @@ impl Engine {
             }
         }
 
-        let mut wanted: HashSet<(String, String)> = HashSet::new();
+        let mut wanted: HashSet<Route> = HashSet::new();
         for s in &self.app.strips {
             let Some(tap) = self.pre_strip_taps.get(&s.id) else {
                 continue;
             };
             let source = match s.kind {
-                StripKind::Virtual => Some(s.node_base()),
-                StripKind::Hardware => s.hw_key.clone(),
+                StripKind::Virtual => Some((s.node_base(), None)),
+                // A hardware strip's pre-tap meters the device channels the
+                // strip actually captures.
+                StripKind::Hardware => {
+                    s.hw_key.clone().map(|k| (k, s.channels.map(|c| (c[0], c[1]))))
+                }
             };
-            if let Some(source) = source {
-                wanted.insert((source, tap.node_name.clone()));
+            if let Some((source, pair)) = source {
+                wanted.insert(Route {
+                    out: source.clone(),
+                    input: tap.node_name.clone(),
+                    pair,
+                });
+                // The actual capture: the engine links the device's selected
+                // channel pair to the strip's `.cap` node (the capture stream
+                // is passive and targetless, so the session manager never
+                // links a default pair over ours).
+                if s.kind == StripKind::Hardware {
+                    wanted.insert(Route {
+                        out: source,
+                        input: s.control_node(),
+                        pair,
+                    });
+                }
             }
         }
         for b in &self.app.buses {
@@ -837,14 +920,18 @@ impl Engine {
                 .iter()
                 .filter(|s| s.routes.get(&b.id).copied().unwrap_or(false))
             {
-                wanted.insert((s.out_node(), tap.node_name.clone()));
+                wanted.insert(Route {
+                    out: s.out_node(),
+                    input: tap.node_name.clone(),
+                    pair: None,
+                });
             }
         }
-        for (from, to) in self.pre_routes.difference(&wanted) {
-            self.links.set_route(from, to, false);
+        for route in self.pre_routes.difference(&wanted) {
+            self.links.set_route_pair(&route.out, &route.input, route.pair, false);
         }
-        for (from, to) in wanted.difference(&self.pre_routes) {
-            self.links.set_route(from, to, true);
+        for route in wanted.difference(&self.pre_routes) {
+            self.links.set_route_pair(&route.out, &route.input, route.pair, true);
         }
         self.pre_routes = wanted;
         self.reconcile();
@@ -866,23 +953,30 @@ impl Engine {
                 self.pcm_seen.insert(name.to_string(), *pcm);
             }
         }
-        let mut want: HashMap<BusId, (String, String)> = HashMap::new();
+        let mut want: HashMap<BusId, Route> = HashMap::new();
         for b in &self.app.buses {
             let Some(target) = &b.target_hw_key else { continue };
             let pcm = self.pcm_seen.get(target).copied().or_else(|| pcm_device_from_name(target));
             if let Some(sink) = resolve_sink(target, pcm, &sinks) {
-                want.insert(b.id, (format!("{}.out", b.node_base()), sink));
+                want.insert(
+                    b.id,
+                    Route {
+                        out: format!("{}.out", b.node_base()),
+                        input: sink,
+                        pair: b.channels.map(|c| (c[0], c[1])),
+                    },
+                );
             }
         }
         for (id, route) in &self.bus_outputs {
             if want.get(id) != Some(route) {
-                self.links.set_route(&route.0, &route.1, false);
+                self.links.set_route_pair(&route.out, &route.input, route.pair, false);
             }
         }
         for (id, route) in &want {
             if self.bus_outputs.get(id) != Some(route) {
-                tracing::info!("bus {id:?} plays to {}", route.1);
-                self.links.set_route(&route.0, &route.1, true);
+                tracing::info!("bus {id:?} plays to {}", route.input);
+                self.links.set_route_pair(&route.out, &route.input, route.pair, true);
             }
         }
         self.bus_outputs = want;
@@ -1181,30 +1275,34 @@ impl Engine {
                 }
                 self.dirty = true;
             }
-            EngineCommand::SetStripDevice { strip, hw_key } => {
-                let known = self.model.node_by_name(&hw_key).is_some();
+            EngineCommand::SetStripDevice { strip, hw_key, channels } => {
                 if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
                     if s.kind != StripKind::Hardware {
                         return;
                     }
                     s.hw_key = Some(hw_key);
-                    s.online = known;
+                    s.channels = channels;
                 }
-                self.reload_strip(strip);
+                // The capture stream is targetless: changing device or channel
+                // pair only changes which links the LinkManager makes — no
+                // module reload needed.
+                self.sync_online();
                 self.sync_pre_taps();
                 self.send_state();
+                self.save_now();
             }
             EngineCommand::SetVolumeDevice { node } => {
                 self.app.volume_device = node;
                 self.send_state();
                 self.save_now();
             }
-            EngineCommand::SetBusTarget { bus, hw_key } => {
+            EngineCommand::SetBusTarget { bus, hw_key, channels } => {
                 if let Some(b) = self.app.buses.iter_mut().find(|b| b.id == bus) {
                     if b.target_hw_key.is_none() {
                         return; // B buses are virtual sources; no target to set
                     }
                     b.target_hw_key = Some(hw_key);
+                    b.channels = channels;
                 }
                 self.reload_bus(bus);
                 self.send_state();
@@ -1465,6 +1563,7 @@ fn bus(id: BusId, label: &str, target: Option<String>) -> BusState {
         id,
         label: label.into(),
         target_hw_key: target,
+        channels: None,
         online: true,
         gain_db: 0.0,
         mute: false,
@@ -1541,14 +1640,8 @@ fn run(
                                 }
                             }
                         }
-                        // Hardware strip target reappeared -> back online.
-                        let mut changed = false;
-                        for s in &mut e.app.strips {
-                            if s.hw_key.as_deref() == Some(name.as_str()) && !s.online {
-                                s.online = true;
-                                changed = true;
-                            }
-                        }
+                        // A (re)appeared node can bring strips/buses back online.
+                        let mut changed = e.sync_online();
                         if e.built && (is_device || changed) {
                             if is_device && !name.starts_with("lm.") {
                                 e.revive_modules();
@@ -1559,9 +1652,21 @@ fn run(
                     ObjectType::Port => {
                         let Some(props) = global.props else { return };
                         if let Some(p) = parse::port(global.id, props) {
+                            // A hardware device's channel count comes from its
+                            // ports, and ports always arrive after their node —
+                            // so a device that appears after startup would keep
+                            // the count it had at node-arrival time (usually 1)
+                            // and the UI would never offer channel selection.
+                            let is_device = e.model.nodes.get(&p.node_id).is_some_and(|n| {
+                                (n.media_class == "Audio/Sink" || n.media_class == "Audio/Source")
+                                    && (n.name.starts_with("alsa_") || n.name.starts_with("bluez_"))
+                            });
                             e.model.ports.insert(global.id, p);
                             if e.built {
                                 e.reconcile();
+                                if is_device {
+                                    e.send_state();
+                                }
                             }
                         }
                     }
@@ -1623,15 +1728,9 @@ fn run(
                     // Drop stale proxies so the node re-binds if it reappears
                     // (device replug, strip/bus module reload).
                     e.nodes.remove(&name);
-                    let mut changed = false;
-                    for s in &mut e.app.strips {
-                        if s.hw_key.as_deref() == Some(name.as_str()) {
-                            s.online = false;
-                            changed = true;
-                        }
-                    }
+                    let changed = e.sync_online();
                     if e.built {
-                        if changed {
+                        if changed && !name.starts_with("lm.") {
                             tracing::info!("device {name} disappeared");
                         }
                         e.send_state();

@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lm_engine::filterchain::{bus_args, virtual_strip_args, LoadedModule};
+use lm_engine::filterchain::{bus_args, hardware_strip_args, virtual_strip_args, LoadedModule};
 use lm_engine::links::LinkManager;
 use lm_engine::meter::{MeterAccum, MeterTap};
 use lm_engine::params;
@@ -185,6 +185,33 @@ impl Rig {
         links.reconcile(&self.core, model);
     }
 
+    fn route_pair(&mut self, from: &str, to: &str, pair: Option<(u32, u32)>, on: bool) {
+        let mut s = self.state.borrow_mut();
+        s.links.set_route_pair(from, to, pair, on);
+        let State { links, model, .. } = &mut *s;
+        links.reconcile(&self.core, model);
+    }
+
+    /// (out channel, in channel) for every link currently joining the nodes.
+    fn linked_channel_pairs(&self, out_node: &str, in_node: &str) -> Vec<(String, String)> {
+        let s = self.state.borrow();
+        let (Some(o), Some(i)) =
+            (s.model.node_by_name(out_node), s.model.node_by_name(in_node))
+        else {
+            return Vec::new();
+        };
+        let port = |id: u32| s.model.ports.get(&id).map(|p| p.channel.clone());
+        let mut v: Vec<(String, String)> = s
+            .model
+            .links
+            .values()
+            .filter(|l| l.output_node == o.id && l.input_node == i.id)
+            .filter_map(|l| Some((port(l.output_port)?, port(l.input_port)?)))
+            .collect();
+        v.sort();
+        v
+    }
+
     /// Tap `target`'s output. Returns the accumulator the meter drains.
     fn tap(&mut self, key: &str, target: &str) -> Arc<MeterAccum> {
         let tap = MeterTap::new(self.core.clone(), key).expect("meter tap");
@@ -342,6 +369,7 @@ fn strip(id: u32) -> StripState {
         kind: StripKind::Virtual,
         label: format!("Test Strip {id}"),
         hw_key: None,
+        channels: None,
         online: true,
         gain_db: 0.0,
         mute: false,
@@ -360,6 +388,7 @@ fn bus_a1() -> BusState {
         id: lm_protocol::BusId::A1,
         label: "Test A1".into(),
         target_hw_key: Some(SINK.into()),
+        channels: None,
         online: true,
         gain_db: 0.0,
         mute: false,
@@ -450,6 +479,7 @@ fn b_bus_appears_as_a_microphone() {
         id: lm_protocol::BusId::B1,
         label: "Test B1".into(),
         target_hw_key: None,
+        channels: None,
         online: true,
         gain_db: 0.0,
         mute: false,
@@ -702,3 +732,89 @@ fn bus_limiter_is_transparent_below_limits_above_and_off_when_disabled() {
     assert!((off + 3.0).abs() < 0.5, "disabled limiter still acts: {off:.2} dBFS");
 }
 
+
+/// REGRESSION: a hardware strip must capture the *selected* channel pair, not
+/// always the device's first two channels. The capture stream is targetless
+/// and the engine links device -> `.cap` with the pair; a `target.object`
+/// left to the session manager would always link AUX0/AUX1 and the mic would
+/// be heard on every selection.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn hardware_strip_captures_the_selected_channel_pair() {
+    let mut rig = Rig::new();
+
+    // A 4-channel virtual device with Pro Audio-style AUX ports, standing in
+    // for a multi-channel interface: a null sink with its monitor ports on the
+    // same node (no session manager in the test daemon to make a `.monitor`).
+    // Created via the adapter factory, like the daemon's own test sink.
+    let _src4 = rig
+        .core
+        .create_object::<Node>(
+            "adapter",
+            &properties! {
+                "factory.name" => "support.null-audio-sink",
+                "node.name" => "lm.test.src4",
+                "media.class" => "Audio/Sink",
+                "audio.position" => "AUX0,AUX1,AUX2,AUX3",
+                // Die with this test's proxy; tests share one daemon and a
+                // lingering lm.* node would trip the cleanliness invariant.
+                "object.linger" => "false",
+                "adapter.auto-port-config" => "{ mode = dsp, monitor = true, control = false, position = preserve }",
+            },
+        )
+        .expect("4-channel test device");
+    rig.settle(400);
+    // The device's output side (what a capture strip links from).
+    let src = "lm.test.src4";
+    assert!(!rig.state.borrow().model.node_ports(
+        rig.state.borrow().model.node_by_name(src).unwrap().id,
+        PortDirection::Out,
+    ).is_empty(), "4-channel device must expose AUX output ports");
+
+    // Hardware strip: targetless capture node, engine links the source to it.
+    rig.want_control("lm.strip.hw1.cap");
+    rig.load(&hardware_strip_args("lm.strip.hw1", "Mic"));
+    rig.settle(400);
+    let cap = "lm.strip.hw1.cap";
+    assert!(rig.node_exists(cap), "capture node must exist");
+    make_transparent(&rig, cap);
+
+    // A stereo tone into the sink lands on its first pair (AUX0/AUX1).
+    rig.tone("lm.test.tone", 1000.0, 0.5);
+    rig.route("lm.test.tone", "lm.test.src4", true);
+    let out = rig.tap("hw1", "lm.strip.hw1.out");
+    rig.settle(400);
+
+    // Default pair: AUX0/AUX1 -> cap FL/FR, tone is audible on the strip.
+    rig.route_pair(src, cap, None, true);
+    rig.settle(400);
+    assert_eq!(
+        rig.linked_channel_pairs(src, cap),
+        vec![("AUX0".into(), "FL".into()), ("AUX1".into(), "FR".into())]
+    );
+    let [peak, ..] = rig.measure(&out, 500);
+    assert!(peak > -20.0, "default pair should carry the tone (peak {peak} dBFS)");
+
+    // Select channels 3-4 (AUX2/AUX3): the tone is on AUX0/AUX1, so the strip
+    // must go silent — and the links must have moved to AUX2/AUX3.
+    rig.route_pair(src, cap, None, false);
+    rig.route_pair(src, cap, Some((2, 3)), true);
+    rig.settle(400);
+    assert_eq!(
+        rig.linked_channel_pairs(src, cap),
+        vec![("AUX2".into(), "FL".into()), ("AUX3".into(), "FR".into())]
+    );
+    let [peak, ..] = rig.measure(&out, 500);
+    assert!(peak < -60.0, "selected pair AUX2/AUX3 should be silent (peak {peak} dBFS)");
+
+    // Back to channels 1-2: the tone is audible again.
+    rig.route_pair(src, cap, Some((2, 3)), false);
+    rig.route_pair(src, cap, Some((0, 1)), true);
+    rig.settle(400);
+    assert_eq!(
+        rig.linked_channel_pairs(src, cap),
+        vec![("AUX0".into(), "FL".into()), ("AUX1".into(), "FR".into())]
+    );
+    let [peak, ..] = rig.measure(&out, 500);
+    assert!(peak > -20.0, "pair AUX0/AUX1 should carry the tone again (peak {peak} dBFS)");
+}

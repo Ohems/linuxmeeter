@@ -407,19 +407,33 @@ fn set_strip_device(
     data: tauri::State<AppData>,
     strip_id: StripId,
     hw_key: String,
+    channels: Option<[u32; 2]>,
 ) -> Result<(), String> {
     send(
         &data,
         EngineCommand::SetStripDevice {
             strip: strip_id,
             hw_key,
+            channels,
         },
     )
 }
 
 #[tauri::command]
-fn set_bus_target(data: tauri::State<AppData>, bus: BusId, hw_key: String) -> Result<(), String> {
-    send(&data, EngineCommand::SetBusTarget { bus, hw_key })
+fn set_bus_target(
+    data: tauri::State<AppData>,
+    bus: BusId,
+    hw_key: String,
+    channels: Option<[u32; 2]>,
+) -> Result<(), String> {
+    send(
+        &data,
+        EngineCommand::SetBusTarget {
+            bus,
+            hw_key,
+            channels,
+        },
+    )
 }
 
 #[tauri::command]

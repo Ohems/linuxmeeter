@@ -552,6 +552,7 @@ S   53      0      0    ---     ---   ---   ---     0                  bluez_mid
                 "alsa_input.usb-1532_Razer_BlackShark_V2_Pro_2.4_O001000007-00.mono-fallback"
                     .into(),
             ),
+            channels: None,
             online: true,
             gain_db: 0.0,
             mute: false,
@@ -565,6 +566,7 @@ S   53      0      0    ---     ---   ---   ---     0                  bluez_mid
             id: BusId::A1,
             label: "Speakers".into(),
             target_hw_key: Some("alsa_output.pci-0000_2d_00.4.analog-stereo".into()),
+            channels: None,
             online: true,
             gain_db: 0.0,
             mute: false,

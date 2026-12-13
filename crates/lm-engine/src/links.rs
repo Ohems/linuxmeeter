@@ -14,7 +14,17 @@ use pipewire::properties::properties;
 
 use crate::registry::{GraphModel, PortDirection, PortInfo};
 
-type Route = (String, String);
+/// A desired connection between two nodes. `pair` pins a route between one
+/// of our stereo nodes and a multi-channel hardware device to two of the
+/// device's channels (0-based, e.g. `(2, 3)` = physical channels 3–4);
+/// [`CH_NULL`] on a side leaves that side of the stereo node unlinked.
+/// `None` uses the standard position mapping (FL→first channel, FR→second).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Route {
+    pub out: String,
+    pub input: String,
+    pub pair: Option<(u32, u32)>,
+}
 
 #[derive(Default)]
 pub struct LinkManager {
@@ -25,7 +35,21 @@ pub struct LinkManager {
 
 impl LinkManager {
     pub fn set_route(&mut self, output_node: &str, input_node: &str, enabled: bool) {
-        let route = (output_node.to_string(), input_node.to_string());
+        self.set_route_pair(output_node, input_node, None, enabled);
+    }
+
+    pub fn set_route_pair(
+        &mut self,
+        output_node: &str,
+        input_node: &str,
+        pair: Option<(u32, u32)>,
+        enabled: bool,
+    ) {
+        let route = Route {
+            out: output_node.to_string(),
+            input: input_node.to_string(),
+            pair,
+        };
         if enabled {
             self.desired.insert(route);
         } else {
@@ -43,15 +67,17 @@ impl LinkManager {
     pub fn reconcile(&mut self, core: &CoreRc, model: &GraphModel) {
         // Compute the full wanted set of (route, out port, in port).
         let mut wanted: HashMap<(String, String, u32, u32), (u32, u32)> = HashMap::new();
-        for (out_name, in_name) in &self.desired {
-            let (Some(out_node), Some(in_node)) = (model.node_by_name(out_name), model.node_by_name(in_name)) else {
+        for route in &self.desired {
+            let (Some(out_node), Some(in_node)) =
+                (model.node_by_name(&route.out), model.node_by_name(&route.input))
+            else {
                 continue; // node offline; retried on next reconcile
             };
             let outs = model.node_ports(out_node.id, PortDirection::Out);
             let ins = model.node_ports(in_node.id, PortDirection::In);
-            for (op, ip) in match_ports(&outs, &ins) {
+            for (op, ip) in match_ports(&outs, &ins, route.pair) {
                 wanted.insert(
-                    (out_name.clone(), in_name.clone(), op.id, ip.id),
+                    (route.out.clone(), route.input.clone(), op.id, ip.id),
                     (out_node.id, in_node.id),
                 );
             }
@@ -109,47 +135,103 @@ impl LinkManager {
 /// Never fans out multi-port outputs — during port arrival a stereo node
 /// briefly has one port, and fanning out then cross-links FL→FR. AUX pairing
 /// goes by channel number, not port order, so it is safe during arrival too.
-fn match_ports<'a>(outs: &[&'a PortInfo], ins: &[&'a PortInfo]) -> Vec<(&'a PortInfo, &'a PortInfo)> {
+///
+/// `pair` selects two channels of a multi-channel hardware device on one side
+/// of the route (a hardware strip's capture device, an A bus's sink, a pre-tap
+/// source): the device's channel `pair.0` is treated as FL and `pair.1` as FR,
+/// all other device channels are ignored. [`CH_NULL`] on a side links nothing
+/// on that side (`(k, CH_NULL)` = left only). `pair = Some((k, k))` captures
+/// channel k+1 as mono (it fans out to both sides). `None` keeps the standard
+/// mapping (channels 1–2).
+fn match_ports<'a>(
+    outs: &[&'a PortInfo],
+    ins: &[&'a PortInfo],
+    pair: Option<(u32, u32)>,
+) -> Vec<(&'a PortInfo, &'a PortInfo)> {
+    let pair = pair.map(|(a, b)| (sel(a), sel(b)));
+    let mut outs: Vec<(&str, &PortInfo)> = outs.iter().map(|p| (p.channel.as_str(), *p)).collect();
+    let mut ins: Vec<(&str, &PortInfo)> = ins.iter().map(|p| (p.channel.as_str(), *p)).collect();
+    if let Some((a, b)) = pair {
+        relabel_device_side(&mut outs, a, b);
+        relabel_device_side(&mut ins, a, b);
+        // Forget device channels outside the selected pair, so a half-arrived
+        // device (only AUX0/AUX1 present while a later pair is selected) links
+        // nothing instead of fanning a single port out, and a mono choice
+        // (a == b) really is the only remaining port.
+        outs.retain(|(c, _)| *c != "\u{0}drop");
+        ins.retain(|(c, _)| *c != "\u{0}drop");
+    }
     let mut pairs = Vec::new();
-    let ins_unknown = ins.iter().all(|i| i.channel == "UNK");
-    for o in outs {
+    let ins_unknown = ins.iter().all(|(c, _)| *c == "UNK");
+    for (oc, o) in &outs {
         // "UNK" is the absence of a channel, not a channel: two unknowns must
         // not match each other, or every output links to every input (stereo
         // collapses to mono at +6 dB). They fall through to index pairing.
-        let matched: Vec<_> = ins.iter().filter(|i| i.channel == o.channel && o.channel != "UNK").collect();
+        let matched: Vec<_> =
+            ins.iter().filter(|(c, _)| *c == *oc && *oc != "UNK").collect();
         if !matched.is_empty() {
-            pairs.extend(matched.into_iter().map(|i| (*o, *i)));
+            pairs.extend(matched.into_iter().map(|(_, i)| (*o, *i)));
             continue;
         }
         // Named output → Pro Audio input (bus → TV on the Pro Audio profile).
-        if let Some(pos) = position(&o.channel) {
-            if let Some(i) = ins.iter().find(|i| aux_index(&i.channel) == Some(pos)) {
+        if let Some(pos) = position(oc) {
+            if let Some((_, i)) = ins.iter().find(|(c, _)| aux_index(c) == Some(pos)) {
                 pairs.push((*o, *i));
                 continue;
             }
         }
         // Pro Audio output → named input (a Pro Audio capture device).
         if outs.len() > 1 {
-            if let Some(n) = aux_index(&o.channel) {
+            if let Some(n) = aux_index(oc) {
                 let target = if ins_unknown {
                     ins.get(n)
                 } else {
-                    ins.iter().find(|i| position(&i.channel) == Some(n))
+                    ins.iter().find(|(c, _)| position(c) == Some(n))
                 };
-                if let Some(i) = target {
+                if let Some((_, i)) = target {
                     pairs.push((*o, *i));
                 }
                 continue;
             }
         }
         if outs.len() == 1 {
-            pairs.extend(ins.iter().map(|i| (*o, *i)));
+            pairs.extend(ins.iter().map(|(_, i)| (*o, *i)));
         }
     }
     if pairs.is_empty() && !outs.is_empty() && outs.len() == ins.len() {
-        pairs.extend(outs.iter().zip(ins.iter()).map(|(o, i)| (*o, *i)));
+        pairs.extend(outs.iter().zip(ins.iter()).map(|((_, o), (_, i))| (*o, *i)));
     }
     pairs
+}
+
+/// Wire value → optional channel index: `CH_NULL` means "unlinked side".
+fn sel(v: u32) -> Option<usize> {
+    (v != lm_protocol::CH_NULL).then_some(v as usize)
+}
+
+/// If `side` is a hardware device's port list (Pro Audio `AUXn` channels, or
+/// more than two named channels), relabel its channels so that device channel
+/// `a` becomes FL and channel `b` becomes FR; every other device channel gets
+/// a name that matches nothing. A `None` side relabels nothing to that name,
+/// so that side of the route stays unlinked. The side that belongs to one of
+/// our own stereo nodes (FL/FR/UNK, at most two ports) is left alone. With
+/// `a == b == Some(k)` the one selected channel becomes MONO, which fans out
+/// to both stereo inputs.
+fn relabel_device_side(side: &mut Vec<(&str, &PortInfo)>, a: Option<usize>, b: Option<usize>) {
+    let is_device = side.iter().any(|(c, _)| aux_index(c).is_some())
+        || (side.len() > 2 && side.iter().all(|(c, _)| position(c).is_some()));
+    if !is_device {
+        return;
+    }
+    for (c, _) in side.iter_mut() {
+        let idx = aux_index(c).or_else(|| position(c));
+        *c = match idx {
+            Some(n) if Some(n) == a && a == b => "MONO",
+            Some(n) if Some(n) == a => "FL",
+            Some(n) if Some(n) == b => "FR",
+            _ => "\u{0}drop",
+        };
+    }
 }
 
 /// `AUX3` → 3.
@@ -182,9 +264,14 @@ mod tests {
 
     /// (out port id, in port id) pairs, sorted for stable comparison.
     fn pairs(outs: &[PortInfo], ins: &[PortInfo]) -> Vec<(u32, u32)> {
+        pairs_with(outs, ins, None)
+    }
+
+    fn pairs_with(outs: &[PortInfo], ins: &[PortInfo], pair: Option<(u32, u32)>) -> Vec<(u32, u32)> {
         let o: Vec<&PortInfo> = outs.iter().collect();
         let i: Vec<&PortInfo> = ins.iter().collect();
-        let mut v: Vec<(u32, u32)> = match_ports(&o, &i).into_iter().map(|(a, b)| (a.id, b.id)).collect();
+        let mut v: Vec<(u32, u32)> =
+            match_ports(&o, &i, pair).into_iter().map(|(a, b)| (a.id, b.id)).collect();
         v.sort_unstable();
         v
     }
@@ -328,6 +415,89 @@ mod tests {
         assert_eq!(pairs(&outs, &ins), vec![(10, 20)]);
     }
 
+    /// A hardware strip capturing channels 3–4 of a Pro Audio device:
+    /// AUX2 becomes FL, AUX3 becomes FR, all other channels are ignored.
+    #[test]
+    fn pair_selects_device_channels_on_output_side() {
+        let outs: Vec<PortInfo> = (0..8).map(|k| out(10 + k, &format!("AUX{k}"))).collect();
+        let ins = [inp(20, "FL"), inp(21, "FR")];
+        assert_eq!(pairs_with(&outs, &ins, Some((2, 3))), vec![(12, 20), (13, 21)]);
+        // Default (no pair) still means channels 1–2.
+        assert_eq!(pairs(&outs, &ins), vec![(10, 20), (11, 21)]);
+    }
+
+    /// Arbitrary stereo pairing: the two selected channels need not be
+    /// adjacent — here channel 2 is left and channel 6 is right.
+    #[test]
+    fn pair_allows_arbitrary_channel_combination() {
+        let outs: Vec<PortInfo> = (0..8).map(|k| out(10 + k, &format!("AUX{k}"))).collect();
+        let ins = [inp(20, "FL"), inp(21, "FR")];
+        assert_eq!(pairs_with(&outs, &ins, Some((1, 5))), vec![(11, 20), (15, 21)]);
+        // Swapped sides swap left/right (results are sorted by port id).
+        assert_eq!(pairs_with(&outs, &ins, Some((5, 1))), vec![(11, 21), (15, 20)]);
+        // Same on the input side (bus playing to a multi-channel sink).
+        let outs2 = [out(10, "FL"), out(11, "FR")];
+        assert_eq!(pairs_with(&outs2, &aux_ins(8), Some((1, 5))), vec![(10, 21), (11, 25)]);
+    }
+
+    /// A `CH_NULL` side leaves that side of the route unlinked: `(0, CH_NULL)`
+    /// links only the left channel (device channel 1 → FL).
+    #[test]
+    fn null_side_leaves_that_side_unlinked() {
+        let outs: Vec<PortInfo> = (0..8).map(|k| out(10 + k, &format!("AUX{k}"))).collect();
+        let ins = [inp(20, "FL"), inp(21, "FR")];
+        assert_eq!(pairs_with(&outs, &ins, Some((0, lm_protocol::CH_NULL))), vec![(10, 20)]);
+        assert_eq!(pairs_with(&outs, &ins, Some((lm_protocol::CH_NULL, 5))), vec![(15, 21)]);
+        // Same on the input side (bus playing to a multi-channel sink).
+        let outs2 = [out(10, "FL"), out(11, "FR")];
+        assert_eq!(pairs_with(&outs2, &aux_ins(8), Some((0, lm_protocol::CH_NULL))), vec![(10, 20)]);
+        assert_eq!(pairs_with(&outs2, &aux_ins(8), Some((lm_protocol::CH_NULL, 5))), vec![(11, 25)]);
+    }
+
+    /// An A bus playing to channels 5–6 of a Pro Audio sink (device on the
+    /// input side of the route).
+    #[test]
+    fn pair_selects_device_channels_on_input_side() {
+        let outs = [out(10, "FL"), out(11, "FR")];
+        assert_eq!(pairs_with(&outs, &aux_ins(8), Some((4, 5))), vec![(10, 24), (11, 25)]);
+    }
+
+    /// While the tap's ports still report UNK, the selected pair falls back
+    /// to index pairing on our side.
+    #[test]
+    fn pair_with_unknown_inputs_pairs_by_index() {
+        let outs: Vec<PortInfo> = (0..8).map(|k| out(10 + k, &format!("AUX{k}"))).collect();
+        let ins = [inp(20, "UNK"), inp(21, "UNK")];
+        assert_eq!(pairs_with(&outs, &ins, Some((6, 7))), vec![(16, 20), (17, 21)]);
+    }
+
+    /// `Some((k, k))` is a mono choice: the single selected channel fans out
+    /// to both stereo inputs.
+    #[test]
+    fn mono_pair_fans_out() {
+        let outs: Vec<PortInfo> = (0..4).map(|k| out(10 + k, &format!("AUX{k}"))).collect();
+        let ins = [inp(20, "FL"), inp(21, "FR")];
+        assert_eq!(pairs_with(&outs, &ins, Some((2, 2))), vec![(12, 20), (12, 21)]);
+    }
+
+    /// A named multi-channel device (surround profile: FL/FR/RL/RR) is
+    /// selectable by ALSA position too — pair (2, 3) = RL/RR.
+    #[test]
+    fn pair_selects_named_multichannel_device() {
+        let outs = [out(10, "FL"), out(11, "FR"), out(12, "RL"), out(13, "RR")];
+        let ins = [inp(20, "FL"), inp(21, "FR")];
+        assert_eq!(pairs_with(&outs, &ins, Some((2, 3))), vec![(12, 20), (13, 21)]);
+    }
+
+    /// The pair only affects the device side; our own stereo node is never
+    /// relabeled (two FL/FR ports are not a "device").
+    #[test]
+    fn pair_leaves_own_stereo_node_alone() {
+        let outs = [out(10, "FL"), out(11, "FR")];
+        let ins = [inp(20, "FL"), inp(21, "FR")];
+        assert_eq!(pairs_with(&outs, &ins, Some((0, 1))), vec![(10, 20), (11, 21)]);
+    }
+
     #[test]
     fn set_route_toggles_desired_state() {
         let mut lm = LinkManager::default();
@@ -338,6 +508,17 @@ mod tests {
         assert_eq!(lm.desired().count(), 1);
         lm.set_route("a.out", "b.in", false);
         assert_eq!(lm.desired().count(), 0);
+    }
+
+    #[test]
+    fn set_route_pair_is_a_distinct_route() {
+        let mut lm = LinkManager::default();
+        lm.set_route_pair("dev", "lm.cap", Some((2, 3)), true);
+        lm.set_route_pair("dev", "lm.cap", Some((0, 1)), true);
+        assert_eq!(lm.desired().count(), 2, "different pairs are different routes");
+        lm.set_route_pair("dev", "lm.cap", Some((2, 3)), false);
+        assert_eq!(lm.desired().count(), 1);
+        assert_eq!(lm.desired().next().unwrap().pair, Some((0, 1)));
     }
 
     #[test]

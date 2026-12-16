@@ -1,5 +1,11 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.8
+
+- **Pick the channels of a multi-channel interface** (contributed by Ohems). Hardware inputs and A buses on a device with more than two channels (for example a TASCAM US-16x08, or a Pro Audio card) show `L:` / `R:` buttons: click to choose which device channel feeds left and right, the same channel on both for mono, or `-` to leave a side unconnected. Stereo and mono devices show a "Stereo" / "Mono" badge instead.
+- **Hardware inputs are connected by Linuxmeeter itself**, like the outputs since 0.6.6, so the chosen channels are really what you hear. Changing an input's device or channels no longer reloads it, and changing a bus's channels no longer causes a dropout.
+- Buses are now as wide as input strips, so the window is a little wider.
+
 ## New in 0.6.7
 
 - **Sound on Pro Audio devices.** A bus can now play to a device whose card is set to the "Pro Audio" profile (for example the TV, which needs it to detect the source correctly). Pro Audio numbers its channels `AUX0`, `AUX1`, … instead of left/right, so Linuxmeeter connected nothing and the TV stayed silent. Left now goes to `AUX0` and right to `AUX1`; a Pro Audio microphone feeds a hardware input the same way.

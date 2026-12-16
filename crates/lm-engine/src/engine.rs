@@ -899,7 +899,7 @@ impl Engine {
                 });
                 // The actual capture: the engine links the device's selected
                 // channel pair to the strip's `.cap` node (the capture stream
-                // is passive and targetless, so the session manager never
+                // does not autoconnect and is targetless, so the session manager never
                 // links a default pair over ours).
                 if s.kind == StripKind::Hardware {
                     wanted.insert(Route {
@@ -1301,8 +1301,18 @@ impl Engine {
                     if b.target_hw_key.is_none() {
                         return; // B buses are virtual sources; no target to set
                     }
+                    let same_device = b.target_hw_key.as_deref() == Some(hw_key.as_str());
                     b.target_hw_key = Some(hw_key);
                     b.channels = channels;
+                    if same_device {
+                        // Only the channel pair changed: the bus output is
+                        // linked by the LinkManager, so this is a link change
+                        // — no module reload, no dropout.
+                        self.reconcile();
+                        self.send_state();
+                        self.save_now();
+                        return;
+                    }
                 }
                 self.reload_bus(bus);
                 self.send_state();

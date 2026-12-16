@@ -170,7 +170,7 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
 /// node, processed through the same gate → comp → EQ graph. Output appears as
 /// `<strip_name>.out`.
 ///
-/// The capture stream is passive and does NOT set `target.object`: the engine
+/// The capture stream does NOT autoconnect and does NOT set `target.object`: the engine
 /// links the chosen device (and channel pair) to `<strip_name>.cap` itself via
 /// the LinkManager — the same way A-bus outputs are linked. Left to the
 /// session manager, `target.object` would always link the device's first
@@ -200,7 +200,6 @@ pub fn hardware_strip_args(strip_name: &str, label: &str) -> String {
             "audio.position": [ "FL", "FR" ],
             "stream.capture.sink": false,
             "node.autoconnect": false,
-            "node.passive": true,
             "node.virtual": true,
             "state.restore-props": false,
         },
@@ -368,7 +367,9 @@ mod tests {
         assert_eq!(v["capture.props"]["node.name"], "lm.strip.1.cap");
         assert!(v["capture.props"].get("target.object").is_none(), "the engine links it, not WirePlumber");
         assert_eq!(v["capture.props"]["node.autoconnect"], Value::Bool(false));
-        assert_eq!(v["capture.props"]["node.passive"], Value::Bool(true));
+        // Not passive: a passive link would not keep the capture device
+        // running, and WirePlumber would suspend an otherwise idle mic.
+        assert!(v["capture.props"].get("node.passive").is_none());
         assert_eq!(v["capture.props"]["stream.capture.sink"], Value::Bool(false), "capture the source, not its monitor");
         assert_eq!(v["playback.props"]["node.name"], "lm.strip.1.out");
     }

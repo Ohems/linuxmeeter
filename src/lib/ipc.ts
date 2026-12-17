@@ -81,6 +81,9 @@ export interface Ipc {
   /** Warning tone when the microphones are muted / go live. */
   getMicTone(): Promise<boolean>;
   setMicTone(on: boolean): Promise<void>;
+  /** Show the channel selectors / Mono/Stereo/Error badges in strip headers. */
+  getChannelSelectors(): Promise<boolean>;
+  setChannelSelectors(on: boolean): Promise<void>;
   /** The active profile's main output for the volume keys (null = the desktop's default). */
   setVolumeDevice(node: string | null): Promise<void>;
   setNotifications(on: boolean): Promise<void>;
@@ -167,6 +170,8 @@ function tauriIpc(): Ipc {
     getNotifications: () => invoke("get_notifications"),
     getMicTone: () => invoke("get_mic_tone"),
     setMicTone: (on) => invoke("set_mic_tone", { on }),
+    getChannelSelectors: () => invoke("get_channel_selectors"),
+    setChannelSelectors: (on) => invoke("set_channel_selectors", { on }),
     setVolumeDevice: (node) => invoke("set_volume_device", { node }),
     setNotifications: (on) => invoke("set_notifications", { on }),
     getExePath: () => invoke("get_exe_path"),

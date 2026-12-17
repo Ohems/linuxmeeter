@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { ipc } from "./lib/ipc";
   import { mixer } from "./lib/state/mixer.svelte";
   import { ui } from "./lib/state/ui.svelte";
   import TopBar from "./components/TopBar.svelte";
@@ -11,6 +12,7 @@
 
   onMount(() => {
     void mixer.init();
+    void ipc.getChannelSelectors().then((on) => (ui.channelSelectors = on));
   });
 
   let eqStrip = $derived(ui.eqStrip !== null ? mixer.strip(ui.eqStrip) : undefined);

@@ -11,6 +11,8 @@ class UiStore {
   dynStrip = $state<number | null>(null);
   /** Settings panel (notifications, global shortcuts). */
   settingsOpen = $state(false);
+  /** Show the channel selectors / Mono/Stereo/Error badges in strip headers. */
+  channelSelectors = $state(true);
 }
 
 export const ui = new UiStore();

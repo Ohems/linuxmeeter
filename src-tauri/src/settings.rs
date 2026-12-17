@@ -14,6 +14,9 @@ pub struct Settings {
     /// Warning tone when the microphones are muted or go live.
     #[serde(default = "yes")]
     pub mic_tone: bool,
+    /// Show the per-side channel selectors and Mono/Stereo/Error badges in the strip headers.
+    #[serde(default = "yes")]
+    pub channel_selectors: bool,
     /// Update channel: "stable" (releases) or "edge" (every push to main).
     #[serde(default = "stable")]
     pub update_channel: crate::updater::Channel,
@@ -50,6 +53,7 @@ impl Default for Settings {
         Self {
             notifications: true,
             mic_tone: true,
+            channel_selectors: true,
             update_channel: crate::updater::Channel::Stable,
             remote_enabled: false,
             remote_port: crate::remote::DEFAULT_PORT,

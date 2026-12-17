@@ -10,6 +10,7 @@
 
   let notifications = $state(true);
   let micTone = $state(true);
+  let channelSelectors = $derived(ui.channelSelectors);
   let exe = $state("linuxmeeter");
   let copied = $state<string | null>(null);
   let available = $state(true);
@@ -34,6 +35,11 @@
   function toggleMicTone() {
     micTone = !micTone;
     void ipc.setMicTone(micTone);
+  }
+
+  function toggleChannelSelectors() {
+    ui.channelSelectors = !ui.channelSelectors;
+    void ipc.setChannelSelectors(ui.channelSelectors);
   }
 
   function toggleNotifications() {
@@ -109,6 +115,7 @@
         backupMsg = { text: `Restored ${names.length} profile${names.length === 1 ? "" : "s"}: ${names.join(", ")}` };
         await loadShortcuts();
         notifications = await ipc.getNotifications();
+        ui.channelSelectors = await ipc.getChannelSelectors();
       }
     } catch (e) {
       backupMsg = { text: String(e), error: true };
@@ -152,6 +159,16 @@
       </div>
       <button class="toggle" class:active={micTone} aria-pressed={micTone} onclick={toggleMicTone}>
         {micTone ? "ON" : "OFF"}
+      </button>
+    </div>
+
+    <div class="setting">
+      <div>
+        <div class="label">Channel selectors</div>
+        <div class="hint">L:/R: channel buttons and the Mono/Stereo/Error badges in the strip headers.</div>
+      </div>
+      <button class="toggle" class:active={channelSelectors} aria-pressed={channelSelectors} onclick={toggleChannelSelectors}>
+        {channelSelectors ? "ON" : "OFF"}
       </button>
     </div>
 

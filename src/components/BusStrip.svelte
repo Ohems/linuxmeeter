@@ -48,6 +48,7 @@
     deviceDisabled={isVirtual}
     ondevicechange={(v) => mixer.setBusTarget(bus.id, v, null)}
     {channelCount}
+    showChannels={ui.channelSelectors}
     channels={bus.channels ?? null}
     onchannelchange={(v) => {
       if (bus.targetHwKey) mixer.setBusTarget(bus.id, bus.targetHwKey, v);

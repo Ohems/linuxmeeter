@@ -534,6 +534,16 @@ fn set_mic_tone(on: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_channel_selectors() -> bool {
+    settings::get().channel_selectors
+}
+
+#[tauri::command]
+fn set_channel_selectors(on: bool) -> Result<(), String> {
+    settings::update(|s| s.channel_selectors = on)
+}
+
+#[tauri::command]
 fn get_notifications(data: tauri::State<AppData>) -> bool {
     data.notifier
         .enabled
@@ -1063,6 +1073,8 @@ fn main() {
             set_shortcut,
             get_mic_tone,
             set_mic_tone,
+            get_channel_selectors,
+            set_channel_selectors,
             check_update,
             get_update_channel,
             get_build_info,

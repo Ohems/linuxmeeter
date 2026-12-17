@@ -22,6 +22,8 @@
      * `null` pair = default first pair. */
     channels?: [number | null, number | null] | null;
     onchannelchange?: (channels: [number | null, number | null] | null) => void;
+    /** Master switch (Settings) for the channel row and badges. */
+    showChannels?: boolean;
     /** Double-click the name to rename; omitted = not renamable. */
     onrename?: (label: string) => void;
     /** Extra tooltip line for the name (e.g. the id for shortcuts). */
@@ -41,6 +43,7 @@
     channelCount,
     channels,
     onchannelchange,
+    showChannels = true,
     onrename,
     nameTitle,
     onremove,
@@ -142,17 +145,19 @@
       onchange={ondevicechange}
       disabled={deviceDisabled}
     />
-    {#if channelCount === 1}
-      <div class="chrow"><span class="chbadge">Mono</span></div>
-    {:else if channelCount === 2}
-      <div class="chrow"><span class="chbadge">Stereo</span></div>
-    {:else if channelCount && channelCount > 2}
-      <div class="chrow">
-        <button class="ch" title="Left channel — click to cycle" onclick={() => bump(0)}>L: {chLabel(chL)}</button>
-        <button class="ch" title="Right channel — click to cycle" onclick={() => bump(1)}>R: {chLabel(chR)}</button>
-      </div>
-    {:else}
-      <div class="chrow"><span class="chbadge" title="This audio stream failed to initialize (e.g. missing DSP dependencies)">Error</span></div>
+    {#if showChannels}
+      {#if channelCount === 1}
+        <div class="chrow"><span class="chbadge">Mono</span></div>
+      {:else if channelCount === 2}
+        <div class="chrow"><span class="chbadge">Stereo</span></div>
+      {:else if channelCount && channelCount > 2}
+        <div class="chrow">
+          <button class="ch" title="Left channel — click to cycle" onclick={() => bump(0)}>L: {chLabel(chL)}</button>
+          <button class="ch" title="Right channel — click to cycle" onclick={() => bump(1)}>R: {chLabel(chR)}</button>
+        </div>
+      {:else}
+        <div class="chrow"><span class="chbadge" title="This audio stream failed to initialize (e.g. missing DSP dependencies)">Error</span></div>
+      {/if}
     {/if}
   </div>
 </div>

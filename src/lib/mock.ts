@@ -106,6 +106,7 @@ function findStrip(id: number): StripState | undefined {
 let mockAutostart = false;
 let mockNotifications = true;
 let mockMicTone = true;
+let mockChannelSelectors = true;
 let mockChannel: "stable" | "edge" = "stable";
 const updateSubs = new Set<(text: string) => void>();
 let mockRemoteOn = false;
@@ -281,6 +282,11 @@ export const mockIpc: Ipc = {
   getMicTone: () => Promise.resolve(mockMicTone),
   setMicTone: (on) => {
     mockMicTone = on;
+    return Promise.resolve();
+  },
+  getChannelSelectors: () => Promise.resolve(mockChannelSelectors),
+  setChannelSelectors: (on) => {
+    mockChannelSelectors = on;
     return Promise.resolve();
   },
   setVolumeDevice: (node) => {

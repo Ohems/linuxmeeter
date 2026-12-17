@@ -46,6 +46,7 @@
     deviceDisabled={strip.kind === "virtual"}
     ondevicechange={(v) => mixer.setStripDevice(strip.id, v, null)}
     {channelCount}
+    showChannels={ui.channelSelectors}
     channels={strip.channels ?? null}
     onchannelchange={(v) => {
       if (strip.hwKey) mixer.setStripDevice(strip.id, strip.hwKey, v);

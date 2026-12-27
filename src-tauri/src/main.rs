@@ -637,6 +637,11 @@ fn remove_bus(data: tauri::State<AppData>, bus: BusId) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_app_strip(data: tauri::State<AppData>, app: String, strip: Option<u32>) -> Result<(), String> {
+    send(&data, EngineCommand::SetAppStrip { app, strip })
+}
+
+#[tauri::command]
 fn set_default_output(data: tauri::State<AppData>, on: bool) -> Result<(), String> {
     send(&data, EngineCommand::SetDefaultOutput { on })
 }
@@ -1114,6 +1119,7 @@ fn main() {
             set_bus_eq_params,
             set_strip_device,
             set_bus_target,
+            set_app_strip,
             set_default_output,
             add_strip,
             remove_strip,

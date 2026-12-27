@@ -6,6 +6,7 @@
   import { update } from "./lib/state/update.svelte";
   import TopBar from "./components/TopBar.svelte";
   import StripRack from "./components/StripRack.svelte";
+  import AppsPanel from "./components/AppsPanel.svelte";
   import EqPanel from "./components/EqPanel.svelte";
   import DynPanel from "./components/DynPanel.svelte";
   import SettingsPanel from "./components/SettingsPanel.svelte";
@@ -47,6 +48,9 @@
 {/if}
 {#if ui.settingsOpen}
   <SettingsPanel />
+{/if}
+{#if ui.appsOpen}
+  <AppsPanel />
 {/if}
 
 <style>

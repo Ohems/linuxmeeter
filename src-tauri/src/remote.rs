@@ -203,7 +203,7 @@ impl Remote {
         if self.clients() == 0 {
             return;
         }
-        if let Ok(text) = serde_json::to_string(&ServerMsg::State { state }) {
+        if let Some(text) = phone_snapshot(state.clone()) {
             let _ = self.inner.tx.send(text.into());
         }
     }
@@ -524,6 +524,12 @@ async fn client(mut socket: WebSocket, inner: Arc<Inner>, mut kicked: watch::Rec
 /// The current mixer state as a message for a phone.
 fn state_message(inner: &Inner) -> Option<String> {
     let state = inner.state.read().expect("lock").clone()?;
+    phone_snapshot(state)
+}
+
+fn phone_snapshot(mut state: AppState) -> Option<String> {
+    // Neither observed programs nor saved app assignments belong on the LAN.
+    state.apps.clear();
     serde_json::to_string(&ServerMsg::State { state: &state }).ok()
 }
 
@@ -559,6 +565,16 @@ fn handle(inner: &Inner, cmd: ClientCmd, last_refresh: &mut Instant) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_hides_local_apps() {
+        let mut state = super::AppState::default();
+        state.apps.push(lm_protocol::AppRoute {
+            name: "private-app".into(), strip: Some(3), playing: true, targets: vec!["private-sink".into()],
+        });
+        let json = super::phone_snapshot(state).unwrap();
+        assert!(!json.contains("private-") && !json.contains("\"apps\""));
+    }
+
     use super::*;
     use lm_protocol::BusId;
 

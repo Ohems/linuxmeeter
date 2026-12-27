@@ -72,6 +72,7 @@ export interface Ipc {
   setBusEqParams(bus: BusId, params: EqParams): Promise<void>;
   setStripDevice(stripId: number, hwKey: string, channels?: ChannelPair): Promise<void>;
   setBusTarget(bus: BusId, hwKey: string, channels?: ChannelPair): Promise<void>;
+  setAppStrip(app: string, strip: number | null): Promise<void>;
   setDefaultOutput(on: boolean): Promise<void>;
   /** Rename a strip or bus — also renames the PipeWire device other programs see. */
   rename(target: Target, label: string): Promise<void>;
@@ -173,6 +174,7 @@ function tauriIpc(): Ipc {
     setLimiterParams: (bus, params) => invoke("set_limiter_params", { bus, params }),
     setStripDevice: (stripId, hwKey, channels) => invoke("set_strip_device", { stripId, hwKey, channels: toWire(channels) }),
     setBusTarget: (bus, hwKey, channels) => invoke("set_bus_target", { bus, hwKey, channels: toWire(channels) }),
+    setAppStrip: (app, strip) => invoke("set_app_strip", { app, strip }),
     setDefaultOutput: (on) => invoke("set_default_output", { on }),
     rename: (target, label) => invoke("rename", { target, label }),
     loadProfile: (name) => invoke("load_profile", { name }),

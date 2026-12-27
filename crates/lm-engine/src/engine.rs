@@ -93,6 +93,10 @@ struct Engine {
     metadata: Option<(Metadata, Box<dyn ProxyListener>)>,
     /// Global id of `metadata`; it goes away when WirePlumber restarts.
     metadata_id: Option<u32>,
+    app_rules: crate::apps::Rules,
+    sent_targets: HashMap<u32, u64>,
+    pending_release: std::collections::HashSet<String>,
+    apps_due: Option<std::time::Instant>,
     default_sink: Option<String>,
     default_source: Option<String>,
     built: bool,
@@ -133,7 +137,71 @@ struct Engine {
 }
 
 impl Engine {
+    fn install_rules(&mut self, mut rules: crate::apps::Rules, strips: &[StripState]) {
+        rules.retain(|name, dest| !name.trim().is_empty() &&
+            strips.iter().any(|s| s.id == *dest && s.kind == StripKind::Virtual));
+        self.pending_release.extend(self.app_rules.keys().filter(|n| !rules.contains_key(*n)).cloned());
+        self.pending_release.retain(|n| !rules.contains_key(n));
+        self.app_rules = rules;
+        self.sent_targets.clear();
+        self.schedule_apps();
+    }
+
+    fn managed(&self, node: &crate::registry::NodeInfo) -> bool {
+        let key = crate::apps::key(node);
+        crate::apps::is_app_stream(node) && (self.app_rules.contains_key(key) || self.pending_release.contains(key))
+    }
+
+    fn schedule_apps(&mut self) {
+        // Give the session manager time to restore the stream first. Bound
+        // the wait even if new streams keep arriving.
+        self.apps_due.get_or_insert_with(|| std::time::Instant::now() + Duration::from_millis(400));
+    }
+
+    fn apply_app_rules(&mut self) {
+        self.apps_due = None;
+        let Some((md, _)) = &self.metadata else { return };
+        let mut released = std::collections::HashSet::new();
+        for n in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n)) {
+            let name = crate::apps::key(n);
+            if self.pending_release.contains(name) {
+                md.set_property(n.id, "target.object", Some("Spa:Id"), Some("-1"));
+                released.insert(name.to_owned());
+                self.sent_targets.remove(&n.id);
+                self.restored.insert(n.id);
+            }
+        }
+        self.pending_release.retain(|name| !released.contains(name));
+        for (id, serial) in crate::apps::pending_moves(&self.model, &self.app_rules, &self.app.strips, &self.sent_targets) {
+            md.set_property(id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
+            self.sent_targets.insert(id, serial);
+        }
+    }
+
+    fn set_app_strip(&mut self, app: String, strip: Option<StripId>) {
+        if !self.app.apps.iter().any(|a| a.name == app) {
+            self.send_state();
+            return;
+        }
+        match strip {
+            Some(id) if self.app.strips.iter().any(|s| s.id == id && s.kind == StripKind::Virtual) => {
+                self.pending_release.remove(&app);
+                self.app_rules.insert(app.clone(), id);
+            }
+            None if self.app_rules.remove(&app).is_some() => {
+                self.pending_release.insert(app.clone());
+            }
+            _ => { self.send_state(); return; }
+        }
+        for n in self.model.nodes.values().filter(|n| crate::apps::key(n) == app) {
+            self.sent_targets.remove(&n.id);
+        }
+        self.apply_app_rules();
+        self.send_state();
+    }
+
     fn send_state(&mut self) {
+        self.app.apps = crate::apps::list(&self.model, &self.app_rules);
         self.refresh_devices();
         self.refresh_profiles();
         self.dirty = true;
@@ -145,6 +213,7 @@ impl Engine {
             return;
         }
         let profile = crate::persist::Profile {
+            apps: self.app_rules.clone(),
             take_default_output: self.app.take_default_output,
             volume_device: self.app.volume_device.clone(),
             strips: self.app.strips.clone(),
@@ -253,6 +322,7 @@ impl Engine {
             .into_iter()
             .find_map(|n| Some((n.to_string(), crate::persist::load_profile(n)?)));
         if let Some((profile_name, p)) = saved {
+            self.install_rules(p.apps, &p.strips);
             self.app.strips = p.strips;
             self.app.buses = p.buses;
             self.app.take_default_output = p.take_default_output;
@@ -518,7 +588,7 @@ impl Engine {
             return;
         };
         for id in ids {
-            if self.model.nodes.contains_key(&id) {
+            if self.model.nodes.get(&id).is_some_and(|node| !self.managed(node)) {
                 md.set_property(
                     id,
                     "target.object",
@@ -587,7 +657,7 @@ impl Engine {
             return;
         };
         for n in self.model.nodes.values() {
-            if self.restored.contains(&n.id) {
+            if self.managed(n) || self.restored.contains(&n.id) {
                 continue;
             }
             let Some(device) = stream_key(n).and_then(|k| self.restore.get(&k)) else {
@@ -630,6 +700,7 @@ impl Engine {
     /// differ are reloaded), so audio keeps flowing. Otherwise the mixer is
     /// rebuilt.
     fn apply_profile(&mut self, name: String, mut p: crate::persist::Profile) {
+        self.install_rules(p.apps, &p.strips);
         let same_layout = p.strips.len() == self.app.strips.len()
             && p.buses.len() == self.app.buses.len()
             && p.strips
@@ -880,6 +951,12 @@ impl Engine {
             return;
         };
         let strip = self.app.strips.remove(at);
+        self.app_rules.retain(|name, dest| {
+            if *dest != id { return true }
+            self.pending_release.insert(name.clone());
+            false
+        });
+        self.schedule_apps();
         for b in &self.app.buses {
             self.links.set_route(&strip.out_node(), &b.in_node(), false);
         }
@@ -1614,6 +1691,7 @@ impl Engine {
                     None => self.send_state(),
                 }
             }
+            EngineCommand::SetAppStrip { app, strip } => self.set_app_strip(app, strip),
             EngineCommand::RequestState => self.send_state(),
             EngineCommand::Beep { rising } => {
                 // Straight to the hardware: the remembered default device (never
@@ -1885,6 +1963,10 @@ fn session(
         wanted_controls: HashSet::new(),
         metadata: None,
         metadata_id: None,
+        app_rules: Default::default(),
+        sent_targets: Default::default(),
+        pending_release: Default::default(),
+        apps_due: None,
         default_sink: carry.default_sink.clone(),
         default_source: carry.default_source.clone(),
         built: false,
@@ -1923,6 +2005,9 @@ fn session(
                         let serial = n.serial;
                         let is_device =
                             n.media_class == "Audio/Sink" || n.media_class == "Audio/Source";
+                        if crate::apps::is_app_stream(&n) || name.starts_with("lm.strip.") {
+                            e.schedule_apps();
+                        }
                         e.model.nodes.insert(global.id, n);
                         e.retarget_streams(&name, serial);
                         e.restore_streams();
@@ -1975,6 +2060,7 @@ fn session(
                         if let Some(l) = parse::link(global.id, props) {
                             e.note_placement(&l);
                             e.model.links.insert(global.id, l);
+                            e.schedule_apps();
                         }
                     }
                     ObjectType::Metadata => {
@@ -2019,6 +2105,7 @@ fn session(
                                 .register();
                             e.metadata = Some((md, Box::new(listener)));
                             e.metadata_id = Some(global.id);
+                            e.schedule_apps();
                             // WirePlumber came up after the mixer was built.
                             if e.built && e.app.take_default_output {
                                 e.apply_default_output(true);
@@ -2032,12 +2119,17 @@ fn session(
             .global_remove(move |id| {
                 let mut e = engine_rm.borrow_mut();
                 let removed_name = e.model.nodes.get(&id).map(|n| n.name.clone());
+                if e.model.nodes.contains_key(&id) || e.model.links.contains_key(&id) {
+                    e.schedule_apps();
+                }
+                e.sent_targets.remove(&id);
                 e.model.remove_global(id);
                 e.restored.remove(&id); // ids are reused
                 if e.metadata_id == Some(id) {
                     // WirePlumber is restarting; its new metadata is bound
                     // when it appears.
                     e.unbind_metadata();
+                    e.sent_targets.clear();
                 }
                 {
                     let Engine { links, model, .. } = &mut *e;
@@ -2115,6 +2207,14 @@ fn session(
             if !e.beeps.is_empty() {
                 let now = std::time::Instant::now();
                 e.beeps.retain(|b| !b.is_done(now));
+            }
+            if e.built && e.apps_due.is_some_and(|t| t <= std::time::Instant::now()) {
+                e.apply_app_rules();
+                let apps = crate::apps::list(&e.model, &e.app_rules);
+                if apps != e.app.apps {
+                    e.app.apps = apps;
+                    let _ = e.evt_tx.send(EngineEvent::State(e.app.clone()));
+                }
             }
             if !e.built || !e.meters_on {
                 return;

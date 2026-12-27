@@ -30,6 +30,7 @@ pub fn collect(state: &AppState) -> Result<Backup, String> {
         }
     }
     let live = lm_engine::persist::Profile {
+        apps: state.apps.iter().filter_map(|a| Some((a.name.clone(), a.strip?))).collect(),
         take_default_output: state.take_default_output,
         volume_device: state.volume_device.clone(),
         strips: state.strips.clone(),

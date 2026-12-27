@@ -922,6 +922,7 @@ fn a_damaged_profile_does_not_cost_the_default_one() {
     let mut kept = strip(7);
     kept.label = "Keep me".into();
     let good = lm_engine::persist::Profile {
+        apps: Default::default(),
         take_default_output: false,
         volume_device: None,
         strips: vec![kept],
@@ -1151,4 +1152,103 @@ fn the_mixer_comes_back_after_pipewire_restarts() {
     let started = std::time::Instant::now();
     e.stop();
     assert!(started.elapsed() < Duration::from_secs(1), "shutdown hung without PipeWire");
+}
+
+/// A remembered app is told where to play through the session manager's
+/// metadata: when the rule is set, and again after the mixer comes back with
+/// new sinks underneath it. The test daemon has no session manager to act on
+/// it, so this watches what the engine writes.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn remembered_apps_are_pointed_at_their_strip_even_after_a_restart() {
+    use lm_engine::persist::{load_profile, save_profile, Profile};
+    use lm_protocol::{EngineCommand, EngineEvent};
+    use pipewire::metadata::Metadata;
+    clear_config();
+
+    let system = strip(2);
+    save_profile(
+        "Default",
+        &Profile { volume_device: None, take_default_output: false, strips: vec![system.clone()], buses: vec![bus_a1()], apps: Default::default() },
+    )
+    .expect("write test profile");
+
+    let mut rig = Rig::new();
+    rig.tone("some-player", 440.0, 0.1);
+    rig.settle(500);
+    // Watch it the way the engine does, by binding it from the registry.
+    // (subject, value) of every target.object write.
+    let writes = Rc::new(RefCell::new(Vec::<(u32, String)>::new()));
+    let watched = Rc::new(RefCell::new(Vec::new()));
+    let registry = rig.core.get_registry_rc().expect("registry");
+    let _watch = {
+        let writes = writes.clone();
+        let watched = watched.clone();
+        let registry_weak = registry.downgrade();
+        registry
+            .add_listener_local()
+            .global(move |global| {
+                if global.type_ != ObjectType::Metadata
+                    || global.props.and_then(|p| p.get("metadata.name")) != Some("default")
+                {
+                    return;
+                }
+                let Some(registry) = registry_weak.upgrade() else { return };
+                let metadata: Metadata = registry.bind(global).expect("bind metadata");
+                let writes = writes.clone();
+                let listener = metadata
+                    .add_listener_local()
+                    .property(move |subject, key, _type, value| {
+                        if key == Some("target.object") {
+                            writes.borrow_mut().push((subject, value.unwrap_or_default().to_string()));
+                        }
+                        0
+                    })
+                    .register();
+                watched.borrow_mut().push((metadata, listener));
+            })
+            .register()
+    };
+    rig.settle(500);
+    let app_id = rig.state.borrow().model.node_by_name("some-player").expect("app stream").id;
+    let sink_serial = |rig: &Rig| rig.state.borrow().model.node_by_name(&system.node_base()).expect("strip sink").serial;
+    let last_write = || writes.borrow().iter().rev().find(|w| w.0 == app_id).map(|w| w.1.clone());
+
+    let engine = lm_engine::engine::spawn();
+    rig.settle(1500);
+    assert_eq!(last_write(), None, "an app with no rule must be left alone");
+    let apps = std::iter::from_fn(|| engine.evt_rx.try_recv().ok())
+        .filter_map(|e| match e {
+            EngineEvent::State(s) => Some(s.apps),
+            _ => None,
+        })
+        .last()
+        .expect("a snapshot");
+    let name = apps.iter().find(|a| a.playing).expect("the app is listed").name.clone();
+
+    let send = |c| assert!(engine.cmd_tx.send(c).is_ok(), "engine gone");
+    send(EngineCommand::SetAppStrip { app: name.clone(), strip: Some(system.id) });
+    rig.settle(800);
+    let first = sink_serial(&rig);
+    assert_eq!(last_write(), Some(first.to_string()));
+
+    send(EngineCommand::Shutdown);
+    rig.settle(800);
+    let saved = load_profile("Default").expect("saved profile");
+    assert_eq!(saved.apps.get(&name), Some(&system.id), "the rule was not saved");
+
+    let engine = lm_engine::engine::spawn();
+    rig.settle(1500);
+    let second = sink_serial(&rig);
+    assert_ne!(first, second, "the restarted mixer has a new sink");
+    assert_eq!(last_write(), Some(second.to_string()));
+
+    let send = |c| assert!(engine.cmd_tx.send(c).is_ok(), "engine gone");
+    send(EngineCommand::SetAppStrip { app: name, strip: None });
+    rig.settle(500);
+    assert_eq!(last_write(), Some("-1".into()), "forgetting an app releases it");
+
+    send(EngineCommand::Shutdown);
+    rig.settle(300);
+    clear_config();
 }

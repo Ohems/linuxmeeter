@@ -63,6 +63,7 @@ const routes = (on: BusId[]): Record<BusId, boolean> =>
   Object.fromEntries(BUS_IDS.map((b) => [b, on.includes(b)])) as Record<BusId, boolean>;
 
 const state: AppState = {
+  apps: [{ name: "Firefox", strip: null, playing: true, targets: ["System"] }],
   profileName: "Default",
   profiles: ["Default", "Gaming", "Recording"],
   takeDefaultOutput: false,
@@ -270,6 +271,12 @@ export const mockIpc: Ipc = {
       b.targetHwKey = hwKey;
       if (channels !== undefined) b.channels = channels;
     }
+    return Promise.resolve();
+  },
+  setAppStrip: (app, strip) => {
+    const a = state.apps?.find((x) => x.name === app);
+    if (a) a.strip = strip;
+    emitState();
     return Promise.resolve();
   },
   setDefaultOutput: (on) => {

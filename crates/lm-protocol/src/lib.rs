@@ -377,9 +377,19 @@ pub struct DeviceInfo {
     pub id: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppRoute {
+    pub name: String,
+    pub strip: Option<StripId>,
+    pub playing: bool,
+    pub targets: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppRoute>,
     pub strips: Vec<StripState>,
     pub buses: Vec<BusState>,
     pub devices: Vec<DeviceInfo>,
@@ -433,6 +443,7 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    SetAppStrip { app: String, strip: Option<StripId> },
     SetGain {
         target: Target,
         db: f32,
@@ -794,6 +805,7 @@ mod tests {
             }],
             profile_name: "Default".into(),
             profiles: vec!["Default".into()],
+            apps: vec![],
             take_default_output: true,
             volume_device: None,
         })

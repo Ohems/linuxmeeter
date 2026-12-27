@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub apps: std::collections::BTreeMap<String, lm_protocol::StripId>,
     #[serde(default)]
     pub take_default_output: bool,
     /// The hardware output the volume keys control in this profile
@@ -212,6 +214,7 @@ mod tests {
 
     fn profile(strips: Vec<StripState>) -> Profile {
         Profile {
+            apps: Default::default(),
             take_default_output: false,
             volume_device: None,
             strips,

@@ -99,7 +99,15 @@ export interface DeviceInfo {
   id?: number;
 }
 
+export interface AppRoute {
+  name: string;
+  strip: number | null;
+  playing: boolean;
+  targets: string[];
+}
+
 export interface AppState {
+  apps?: AppRoute[];
   strips: StripState[];
   buses: BusState[];
   devices: DeviceInfo[];

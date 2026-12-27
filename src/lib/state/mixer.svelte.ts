@@ -4,11 +4,12 @@
  * backend. Continuous controls (fader drags) throttle IPC to one call per
  * animation frame, with a guaranteed final send.
  */
-import { CH_NULL, type AppState, type BusId, type BusState, type ChannelPair, type StripKind, type CompParams, type DeviceInfo, type EqParams, type GateParams, type LimiterParams, type StripState } from "../types";
+import { CH_NULL, type AppRoute, type AppState, type BusId, type BusState, type ChannelPair, type StripKind, type CompParams, type DeviceInfo, type EqParams, type GateParams, type LimiterParams, type StripState } from "../types";
 import { ipc, type Target } from "../ipc";
 import { ingestFrame, setWindowVisible } from "./meters";
 
 class MixerStore {
+  apps = $state<AppRoute[]>([]);
   strips = $state<StripState[]>([]);
   buses = $state<BusState[]>([]);
   devices = $state<DeviceInfo[]>([]);
@@ -76,6 +77,7 @@ class MixerStore {
     }
     this.devices = s.devices;
     this.profileName = s.profileName;
+    this.apps = s.apps ?? [];
     this.profiles = s.profiles ?? [s.profileName];
     this.takeDefaultOutput = s.takeDefaultOutput;
     this.volumeDevice = s.volumeDevice ?? null;
@@ -232,6 +234,10 @@ class MixerStore {
   removeBus(bus: BusId): void {
     this.buses = this.buses.filter((b) => b.id !== bus);
     void ipc.removeBus(bus);
+  }
+
+  setAppStrip(name: string, strip: number | null): void {
+    void ipc.setAppStrip(name, strip);
   }
 
   setDefaultOutput(on: boolean): void {

@@ -87,6 +87,9 @@ export interface Ipc {
   getTheme(): Promise<string>;
   setTheme(theme: string): Promise<void>;
   /** Show the channel selectors / Mono/Stereo/Error badges in strip headers. */
+  /** Same app assignments in every profile, instead of each profile's own. */
+  getSharedAppRules(): Promise<boolean>;
+  setSharedAppRules(on: boolean): Promise<void>;
   getChannelSelectors(): Promise<boolean>;
   setChannelSelectors(on: boolean): Promise<void>;
   /** The active profile's main output for the volume keys (null = the desktop's default). */
@@ -185,6 +188,8 @@ function tauriIpc(): Ipc {
     setMicTone: (on) => invoke("set_mic_tone", { on }),
     getTheme: () => invoke("get_theme"),
     setTheme: (theme) => invoke("set_theme", { theme }),
+    getSharedAppRules: () => invoke("get_shared_app_rules"),
+    setSharedAppRules: (on) => invoke("set_shared_app_rules", { on }),
     getChannelSelectors: () => invoke("get_channel_selectors"),
     setChannelSelectors: (on) => invoke("set_channel_selectors", { on }),
     setVolumeDevice: (node) => invoke("set_volume_device", { node }),

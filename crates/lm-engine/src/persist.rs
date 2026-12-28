@@ -67,6 +67,25 @@ pub fn carry_bus_targets(p: &mut Profile, running: &[BusState]) {
     }
 }
 
+/// With shared app assignments, the incoming profile takes the running ones
+/// instead of its own. A strip is matched like in [`carry_virtual_gains`]; one
+/// the profile does not have keeps its id and shows as missing there.
+pub fn carry_app_rules(p: &mut Profile, rules: &crate::apps::Rules, running: &[StripState]) {
+    let virt = |s: &&StripState| s.kind == StripKind::Virtual;
+    p.apps = rules
+        .iter()
+        .map(|(app, id)| {
+            let here = |s: &&StripState| s.id == *id;
+            let same_label = || {
+                let label = &running.iter().filter(virt).find(here)?.label;
+                p.strips.iter().filter(virt).find(|s| s.label == *label)
+            };
+            let strip = p.strips.iter().filter(virt).find(here).or_else(same_label);
+            (app.clone(), strip.map_or(*id, |s| s.id))
+        })
+        .collect();
+}
+
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -255,6 +274,31 @@ mod tests {
         assert_eq!(p.strips[2].gain_db, -20.0);
         // Nothing running matches: the profile's own level.
         assert_eq!(p.strips[3].gain_db, -6.0);
+    }
+
+    #[test]
+    fn carry_app_rules_replaces_the_profiles_own() {
+        let labelled = |id, kind, label: &str| StripState { label: label.into(), ..strip(id, kind) };
+        let running = vec![
+            labelled(1, StripKind::Virtual, "Music"),
+            labelled(2, StripKind::Virtual, "Chat"),
+            labelled(3, StripKind::Virtual, "Games"),
+        ];
+        let mut p = profile(vec![
+            labelled(1, StripKind::Virtual, "Songs"),
+            labelled(2, StripKind::Hardware, "Mic"),
+            labelled(7, StripKind::Virtual, "Chat"),
+        ]);
+        p.apps = [("old".to_string(), 1)].into();
+        let rules = [("mpv", 1), ("Discord", 2), ("Steam", 3), ("gone", 9)]
+            .map(|(a, id)| (a.to_string(), id))
+            .into();
+        carry_app_rules(&mut p, &rules, &running);
+        assert_eq!(p.apps.get("old"), None, "the profile's own rules are replaced");
+        assert_eq!(p.apps["mpv"], 1, "same id");
+        assert_eq!(p.apps["Discord"], 7, "same label; never a hardware strip");
+        assert_eq!(p.apps["Steam"], 3, "missing here: kept");
+        assert_eq!(p.apps["gone"], 9, "missing in both: kept");
     }
 
     #[test]

@@ -158,6 +158,8 @@ struct Engine {
     metadata_id: Option<u32>,
     resume_links: Option<std::time::Instant>,
     app_rules: crate::apps::Rules,
+    /// Profile switches keep `app_rules` (`SetSharedAppRules`).
+    shared_app_rules: bool,
     moves: StreamMoves,
     apps_due: Option<std::time::Instant>,
     default_sink: Option<String>,
@@ -907,6 +909,9 @@ impl Engine {
             Some(mut p) => {
                 crate::persist::carry_virtual_gains(&mut p, &self.app.strips);
                 crate::persist::carry_bus_targets(&mut p, &self.app.buses);
+                if self.shared_app_rules {
+                    crate::persist::carry_app_rules(&mut p, &self.app_rules, &self.app.strips);
+                }
                 self.apply_profile(name, p)
             }
             None => {
@@ -1690,6 +1695,7 @@ impl Engine {
             EngineCommand::SetSpectrum { on } => {
                 self.spectrum.store(on, std::sync::atomic::Ordering::Relaxed);
             }
+            EngineCommand::SetSharedAppRules { on } => self.shared_app_rules = on,
             EngineCommand::Rename { target, label } => {
                 let Some(label) = lm_protocol::clean_label(&label) else {
                     return;
@@ -1963,6 +1969,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// What outlives a connection to PipeWire.
 struct Carry {
     app_rules: crate::apps::Rules,
+    shared_app_rules: bool,
     app: AppState,
     /// `app` holds a mixer that was running, so rebuild that one.
     resuming: bool,
@@ -2037,6 +2044,7 @@ fn run(
 
     let mut carry = Carry {
         app_rules: Default::default(),
+        shared_app_rules: false,
         app: AppState::default(),
         resuming: false,
         default_sink: None,
@@ -2099,6 +2107,7 @@ fn session(
         metadata_id: None,
         resume_links: None,
         app_rules: carry.app_rules.clone(),
+        shared_app_rules: carry.shared_app_rules,
         moves: StreamMoves::default(),
         apps_due: None,
         default_sink: carry.default_sink.clone(),
@@ -2413,6 +2422,7 @@ fn session(
         carry.pcm_seen = std::mem::take(&mut e.pcm_seen);
         carry.meters_on = e.meters_on;
         carry.app_rules = std::mem::take(&mut e.app_rules);
+        carry.shared_app_rules = e.shared_app_rules;
         carry.restore = e.placements_to_restore();
     }
     Ok(())

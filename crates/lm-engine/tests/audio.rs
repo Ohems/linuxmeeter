@@ -1252,3 +1252,45 @@ fn remembered_apps_are_pointed_at_their_strip_even_after_a_restart() {
     rig.settle(300);
     clear_config();
 }
+
+/// Settings → "Same app routing in all profiles": a switch keeps the running
+/// assignments and saves them in the profile it goes to. Off, each has its own.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn app_assignments_can_be_shared_by_all_profiles() {
+    use lm_engine::persist::{load_profile, save_profile, Profile};
+    use lm_protocol::EngineCommand;
+    clear_config();
+    let with_rule = |id: u32, label: &str, app: &str| {
+        let mut s = strip(id);
+        s.label = label.into();
+        Profile {
+            apps: [(app.to_string(), id)].into(),
+            take_default_output: false,
+            volume_device: None,
+            strips: vec![s],
+            buses: vec![bus_a1()],
+        }
+    };
+    save_profile("Default", &with_rule(2, "Music", "mpv")).unwrap();
+    save_profile("TV", &with_rule(5, "Music", "Kodi")).unwrap();
+    let rules = |s: &lm_protocol::AppState| s.apps.iter().filter_map(|a| Some((a.name.clone(), a.strip?))).collect::<Vec<_>>();
+    let only = |app: &str, id: u32| vec![(app.to_string(), id)];
+    let load = |name: &str| EngineCommand::LoadProfile { name: name.into() };
+
+    let mut e = RunningEngine::start();
+    assert_eq!(rules(&e.state), only("mpv", 2));
+    e.send(load("TV"));
+    e.wait("TV", |s| s.profile_name == "TV");
+    assert_eq!(rules(&e.state), only("Kodi", 5), "off: the profile's own");
+    e.send(load("Default"));
+    e.wait("Default", |s| s.profile_name == "Default");
+
+    e.send(EngineCommand::SetSharedAppRules { on: true });
+    e.send(load("TV"));
+    e.wait("TV again", |s| s.profile_name == "TV");
+    assert_eq!(rules(&e.state), only("mpv", 5), "on: kept, on the strip of the same name");
+    e.stop();
+    assert_eq!(load_profile("TV").unwrap().apps, [("mpv".to_string(), 5)].into());
+    clear_config();
+}

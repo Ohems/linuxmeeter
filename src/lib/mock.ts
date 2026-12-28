@@ -113,6 +113,7 @@ let mockAutostart = false;
 let mockNotifications = true;
 let mockMicTone = true;
 let mockChannelSelectors = true;
+let mockSharedAppRules = false;
 let mockTheme = new URLSearchParams(location.search).get("theme") ?? "standard";
 
 /** A plausible spectrum around `level`; only the theme with a display gets one. */
@@ -330,6 +331,11 @@ export const mockIpc: Ipc = {
   getTheme: () => Promise.resolve(mockTheme),
   setTheme: (theme) => {
     mockTheme = theme;
+    return Promise.resolve();
+  },
+  getSharedAppRules: () => Promise.resolve(mockSharedAppRules),
+  setSharedAppRules: (on) => {
+    mockSharedAppRules = on;
     return Promise.resolve();
   },
   getChannelSelectors: () => Promise.resolve(mockChannelSelectors),

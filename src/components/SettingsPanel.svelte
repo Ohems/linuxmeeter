@@ -43,6 +43,11 @@
     void ipc.setChannelSelectors(ui.channelSelectors);
   }
 
+  function toggleSharedAppRules() {
+    ui.sharedAppRules = !ui.sharedAppRules;
+    void ipc.setSharedAppRules(ui.sharedAppRules);
+  }
+
   function toggleNotifications() {
     notifications = !notifications;
     void ipc.setNotifications(notifications);
@@ -121,6 +126,7 @@
         micTone = await ipc.getMicTone();
         restores++;
         ui.channelSelectors = await ipc.getChannelSelectors();
+        ui.sharedAppRules = await ipc.getSharedAppRules();
         await ui.loadTheme();
         await ipc.setTheme(ui.theme); // tells the engine too
       }
@@ -180,6 +186,19 @@
       </div>
       <button class="toggle" class:active={channelSelectors} aria-pressed={channelSelectors} onclick={toggleChannelSelectors}>
         {channelSelectors ? "ON" : "OFF"}
+      </button>
+    </div>
+
+    <div class="setting">
+      <div>
+        <div class="label">Same app routing in all profiles</div>
+        <div class="hint">
+          What you set under APPS applies to every profile. The assignments of the current profile then replace those of
+          the others as you switch to them. OFF: each profile has its own.
+        </div>
+      </div>
+      <button class="toggle" class:active={ui.sharedAppRules} aria-pressed={ui.sharedAppRules} onclick={toggleSharedAppRules}>
+        {ui.sharedAppRules ? "ON" : "OFF"}
       </button>
     </div>
 

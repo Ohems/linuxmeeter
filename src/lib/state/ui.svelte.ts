@@ -27,6 +27,8 @@ class UiStore {
   settingsOpen = $state(false);
   /** Show the channel selectors / Mono/Stereo/Error badges in strip headers. */
   channelSelectors = $state(true);
+  /** App assignments apply to every profile (Settings). */
+  sharedAppRules = $state(false);
   /** Look of the window. Set it through `applyTheme` / `pickTheme`. */
   theme = $state<ThemeId>("standard");
 

@@ -523,6 +523,11 @@ pub enum EngineCommand {
     SetSpectrum {
         on: bool,
     },
+    /// Use the same app assignments (`AppState::apps`) in every profile: a
+    /// profile switch then keeps the current ones instead of loading its own.
+    SetSharedAppRules {
+        on: bool,
+    },
     /// Rename a strip or bus. The label is also the `node.description` other
     /// programs see, so this reloads the module (node names stay identical).
     Rename {
@@ -907,6 +912,7 @@ mod tests {
             EngineCommand::SetDefaultOutput { on: true },
             EngineCommand::SetMetersEnabled { on: false },
             EngineCommand::SetSpectrum { on: true },
+            EngineCommand::SetSharedAppRules { on: true },
             EngineCommand::Rename {
                 target: Target::Bus { bus: BusId::B1 },
                 label: "Discord".into(),

@@ -1,5 +1,11 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.16
+
+- **Programs remember their strip** (contributed by josh-hemphill, with app-panel work by malnon-labs and restart cases from bogorad). The new **APPS** button lists every program that is playing. Pick a virtual strip for it, and it goes there every time: after closing it, after restarting Linuxmeeter, and after PipeWire or WirePlumber restarts, no matter how much later it comes back. Programs with the same name (two profiles of one browser) share an assignment, and recording programs are not covered.
+- **For one profile or for all.** Each profile has its own assignments. Settings → "Same app routing in all profiles" uses the same ones everywhere.
+- When WirePlumber restarts, the mixer is silent for about half a second, so that all connections come back reliably.
+
 ## New in 0.6.15
 
 - **Minimized means off.** Minimizing the window now stops the animations and the level data completely, as closing it to the tray already did. Before, they kept running, on Wayland at almost the full cost. The same happens on Wayland when the desktop does not show the window for another reason, for example on another virtual desktop. Everything runs again as soon as the window is back. Audio is not affected.

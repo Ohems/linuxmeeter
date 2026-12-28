@@ -17,6 +17,7 @@
     void mixer.init();
     void ui.loadTheme();
     void ipc.getChannelSelectors().then((on) => (ui.channelSelectors = on));
+    void ipc.getSharedAppRules().then((on) => (ui.sharedAppRules = on));
     return update.init();
   });
 

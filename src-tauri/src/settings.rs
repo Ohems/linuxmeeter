@@ -17,6 +17,9 @@ pub struct Settings {
     /// Show the per-side channel selectors and Mono/Stereo/Error badges in the strip headers.
     #[serde(default = "yes")]
     pub channel_selectors: bool,
+    /// Same app assignments in every profile, instead of each profile's own.
+    #[serde(default)]
+    pub shared_app_rules: bool,
     /// Look of the window, one of the frontend's theme ids (`src/lib/themes.ts`).
     #[serde(default = "standard")]
     pub theme: String,
@@ -61,6 +64,7 @@ impl Default for Settings {
             notifications: true,
             mic_tone: true,
             channel_selectors: true,
+            shared_app_rules: false,
             theme: standard(),
             update_channel: crate::updater::Channel::Stable,
             remote_enabled: false,

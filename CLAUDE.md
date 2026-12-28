@@ -355,6 +355,15 @@ Import (`ImportProfiles`) does not carry them.
 An unreadable profile is renamed to `<name>.toml.damaged` on load, because the caller goes on
 to save a new one under that name.
 
+App assignments (`apps.rs`, `Profile.apps`: `application.name`, else `node.name` → virtual strip id)
+are per profile. We never link program streams: the engine writes `target.object` once per stream
+and sink serial, ~400 ms after the stream appears (`schedule_apps` → `apply_app_rules`), so later
+manual moves stand. Streams with a rule are left out of `restore_streams`/`retarget_streams`.
+`SetSharedAppRules` (`shared_app_rules` in `app.toml`) makes `switch_profile` run `carry_app_rules`:
+the incoming profile takes the running rules. When the default metadata goes or comes,
+`release_policy_ports` drops our links for 500 ms. `make test-policy` tests this with a real
+WirePlumber. The phone never gets the app list.
+
 ## Conventions and gotchas
 
 - **`mockup/index.html` is the living design spec**; `src/styles/tokens.css` is the

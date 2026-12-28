@@ -27,8 +27,10 @@ impl Process {
     }
     fn playback(app: &str) -> Self {
         let mut cmd = Command::new("pw-cat");
+        // WirePlumber remembers targets per media.role before application.name,
+        // and some pw-cat versions call every stream "Music": give each its own.
         let props =
-            format!("{{ node.name = {app} application.name = {app} state.restore-target = true }}");
+            format!("{{ node.name = {app} application.name = {app} media.role = {app} state.restore-target = true }}");
         cmd.args(["--playback", "--raw", "--properties", &props, "-"])
             .stdin(File::open("/dev/zero").unwrap());
         Self::start(cmd)

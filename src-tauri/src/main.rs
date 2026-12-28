@@ -186,6 +186,7 @@ fn import_text(app: &tauri::AppHandle, data: &AppData, text: &str) -> Result<Vec
         s.kmix_volume_keys = held;
     })?;
     let restored = settings::get();
+    let _ = data.cmd_tx.send(EngineCommand::SetSharedAppRules { on: restored.shared_app_rules });
     if !restored.remote_enabled || !restored.remote_key.is_empty() {
         let info = remote_apply(&data.remote, &restored);
         if let Some(e) = info.error {
@@ -586,6 +587,17 @@ fn get_theme() -> String {
 fn set_theme(theme: String, data: tauri::State<'_, AppData>) -> Result<(), String> {
     apply_theme(&data.cmd_tx, &theme);
     settings::update(|s| s.theme = theme)
+}
+
+#[tauri::command]
+fn get_shared_app_rules() -> bool {
+    settings::get().shared_app_rules
+}
+
+#[tauri::command]
+fn set_shared_app_rules(on: bool, data: tauri::State<'_, AppData>) -> Result<(), String> {
+    let _ = data.cmd_tx.send(EngineCommand::SetSharedAppRules { on });
+    settings::update(|s| s.shared_app_rules = on)
 }
 
 #[tauri::command]
@@ -1071,6 +1083,7 @@ fn main() {
     let engine = lm_engine::engine::spawn();
     let cmd_tx = engine.cmd_tx.clone();
     apply_theme(&cmd_tx, &settings::get().theme);
+    let _ = cmd_tx.send(EngineCommand::SetSharedAppRules { on: settings::get().shared_app_rules });
     let state: Arc<RwLock<Option<AppState>>> = Arc::new(RwLock::new(None));
     let notifier = notify::Notifier::spawn();
     // What to report on once the engine's next State arrives.
@@ -1141,6 +1154,8 @@ fn main() {
             set_mic_tone,
             get_theme,
             set_theme,
+            get_shared_app_rules,
+            set_shared_app_rules,
             get_channel_selectors,
             set_channel_selectors,
             check_update,

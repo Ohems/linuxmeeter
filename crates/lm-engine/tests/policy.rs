@@ -351,6 +351,32 @@ fn policy_moves() {
     });
     assign(&engine, app, Some(music.id));
     linked(app, &music.node_base());
+    send(&engine, copy("Rename"));
+    until(|| state(&engine).profile_name == "Rename");
+    manual(app, &chat.node_base());
+    linked(app, &chat.node_base());
+    println!("Rename manual destination Chat");
+    send(
+        &engine,
+        Cmd::Rename {
+            target: lm_protocol::Target::Strip { strip: chat.id },
+            label: "Talk".into(),
+        },
+    );
+    linked(app, &music.node_base());
+    manual(app, &chat.node_base());
+    linked(app, &chat.node_base());
+    println!("Remove manual destination Talk");
+    send(&engine, Cmd::RemoveStrip { strip: chat.id });
+    linked(app, &music.node_base());
+    send(&engine, profile("Default"));
+    until(|| {
+        state(&engine)
+            .strips
+            .iter()
+            .any(|s| s.id == chat.id && s.label == "Chat" && s.online)
+    });
+    linked(app, &music.node_base());
     send(&engine, copy("Other"));
     assign(&engine, app, Some(chat.id));
     linked(app, &chat.node_base());
@@ -388,6 +414,8 @@ fn policy_moves() {
     linked(app, &music.node_base());
     println!("Restart mixer");
     drop(engine);
+    // On a late assertion failure, drop the engine before its new services.
+    let (_pw, _wp);
     let engine = Mixer(spawn());
     linked(app, &music.node_base());
     let mut wp = wp;
@@ -407,6 +435,10 @@ fn policy_moves() {
     linked("PulseTest", &system.node_base());
     assign(&engine, "PulseTest", Some(music.id));
     linked("PulseTest", &music.node_base());
+    // Leave a conflicting target before each restart. Otherwise the
+    // session manager alone could restore Music and mask a lost rule.
+    manual("PulseTest", &chat.node_base());
+    linked("PulseTest", &chat.node_base());
     println!("Restart pipewire-pulse");
     drop(server);
     drop(player);
@@ -420,13 +452,15 @@ fn policy_moves() {
     manual("Unmanaged", &chat.node_base());
     linked("Unmanaged", &chat.node_base());
     drop(other);
+    manual(app, &chat.node_base());
+    linked(app, &chat.node_base());
     drop(third);
-    drop(wp);
+    wp.terminate();
     println!("Restart PipeWire");
     drop(pw);
     sleep(Duration::from_millis(500));
-    let _pw = daemon();
-    let _wp = policy();
+    _pw = daemon();
+    _wp = policy();
     until(|| {
         state(&engine)
             .strips
@@ -435,6 +469,8 @@ fn policy_moves() {
     });
     let early = Process::playback(app);
     linked(app, &music.node_base());
+    manual(app, &chat.node_base());
+    linked(app, &chat.node_base());
     drop(early);
     println!("Reopen after the 60s transient restore deadline");
     sleep(Duration::from_secs(61));

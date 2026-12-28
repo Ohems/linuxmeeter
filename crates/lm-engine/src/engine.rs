@@ -617,6 +617,21 @@ impl Engine {
         self.wanted_controls.insert(b.in_node());
     }
 
+    // A manual move outlives link refreshes but ends when that strip goes
+    // away. Its saved destination can still have exactly the same serial.
+    fn reset_strip_moves(&mut self, strip: &StripState) {
+        if strip.kind != StripKind::Virtual {
+            return;
+        }
+        let name = strip.node_base();
+        for link in self.model.links.values() {
+            if self.model.nodes.get(&link.input_node).is_some_and(|n| n.name == name) {
+                self.moves.sent_targets.remove(&link.output_node);
+            }
+        }
+        self.schedule_apps();
+    }
+
     /// Tear down and re-create a strip's filter-chain (e.g. new capture
     /// device). Node names stay identical, so the LinkManager's desired routes
     /// and the meter tap re-link automatically as the new ports appear.
@@ -624,6 +639,7 @@ impl Engine {
         let Some(strip) = self.app.strips.iter().find(|s| s.id == id).cloned() else {
             return;
         };
+        self.reset_strip_moves(&strip);
         self.remember_streams(&strip.node_base());
         self.nodes.remove(&strip.control_node());
         self.strip_modules.remove(&id); // drop unloads the old module
@@ -1053,7 +1069,7 @@ impl Engine {
             return;
         };
         let strip = self.app.strips.remove(at);
-        self.schedule_apps();
+        self.reset_strip_moves(&strip);
         for b in &self.app.buses {
             self.links.set_route(&strip.out_node(), &b.in_node(), false);
         }

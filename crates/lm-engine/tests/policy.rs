@@ -14,6 +14,17 @@ impl Process {
     fn start(mut cmd: Command) -> Self {
         Self(cmd.spawn().unwrap())
     }
+    // Match a normal service restart. SIGKILL can strand partially configured
+    // ports in the surviving graph. Only signal this unreaped child.
+    fn terminate(mut self) {
+        assert!(self.0.try_wait().unwrap().is_none());
+        assert!(Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
+        until(|| self.0.try_wait().unwrap().is_some());
+    }
     fn playback(app: &str) -> Self {
         let mut cmd = Command::new("pw-cat");
         let props =
@@ -172,6 +183,15 @@ fn linked(app: &str, dest: &str) {
                 return;
             }
         } else {
+            if start.elapsed() >= TIMEOUT {
+                for n in g.iter().filter(|n| n["type"] == "PipeWire:Interface:Node") {
+                    let info = &n["info"];
+                    println!(
+                        "{} {:?} {} {}",
+                        n["id"], info["props"]["node.name"], info["state"], info["error"]
+                    );
+                }
+            }
             assert!(
                 stable.is_none() && start.elapsed() < TIMEOUT,
                 "{app} expected {dest}, found {links:?}"
@@ -348,7 +368,7 @@ fn policy_moves() {
     manual(app, &chat.node_base());
     linked(app, &chat.node_base());
     println!("Restart WirePlumber");
-    drop(wp);
+    wp.terminate();
     until(|| !has_metadata());
     let wp = policy();
     linked(app, &music.node_base());

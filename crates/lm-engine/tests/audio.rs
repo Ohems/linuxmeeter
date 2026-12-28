@@ -1227,7 +1227,7 @@ fn remembered_apps_are_pointed_at_their_strip_even_after_a_restart() {
     let name = apps.iter().find(|a| a.playing).expect("the app is listed").name.clone();
 
     let send = |c| assert!(engine.cmd_tx.send(c).is_ok(), "engine gone");
-    send(EngineCommand::SetAppStrip { app: name.clone(), strip: Some(system.id) });
+    send(EngineCommand::SetAppStrip { profile: "Default".into(), app: name.clone(), strip: Some(system.id) });
     rig.settle(800);
     let first = sink_serial(&rig);
     assert_eq!(last_write(), Some(first.to_string()));
@@ -1244,7 +1244,7 @@ fn remembered_apps_are_pointed_at_their_strip_even_after_a_restart() {
     assert_eq!(last_write(), Some(second.to_string()));
 
     let send = |c| assert!(engine.cmd_tx.send(c).is_ok(), "engine gone");
-    send(EngineCommand::SetAppStrip { app: name, strip: None });
+    send(EngineCommand::SetAppStrip { profile: "Default".into(), app: name, strip: None });
     rig.settle(500);
     assert_eq!(last_write(), Some("-1".into()), "forgetting an app releases it");
 

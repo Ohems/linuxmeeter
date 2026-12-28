@@ -637,8 +637,8 @@ fn remove_bus(data: tauri::State<AppData>, bus: BusId) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_app_strip(data: tauri::State<AppData>, app: String, strip: Option<u32>) -> Result<(), String> {
-    send(&data, EngineCommand::SetAppStrip { app, strip })
+fn set_app_strip(data: tauri::State<AppData>, profile: String, app: String, strip: Option<u32>) -> Result<(), String> {
+    send(&data, EngineCommand::SetAppStrip { profile, app, strip })
 }
 
 #[tauri::command]

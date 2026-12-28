@@ -14,7 +14,7 @@ DESTDIR ?=
 .DEFAULT_GOAL := help
 
 .PHONY: help install dev app check check-ui check-rust fmt fmt-check clippy \
-        test test-rust test-ui test-audio test-all \
+        test test-rust test-ui test-audio test-policy test-all \
         build install-app uninstall-app run graph spike clean clean-cache
 
 help: ## List targets
@@ -56,6 +56,10 @@ test-ui: ## Frontend unit tests (vitest)
 test-audio: ## Integration tests against a private throwaway PipeWire daemon
 	./scripts/with-test-daemon.sh \
 		$(CARGO) test -p lm-engine --test audio -- --ignored --test-threads=1
+
+test-policy: ## App moves through a private WirePlumber policy instance
+	./scripts/with-test-daemon.sh --policy \
+		$(CARGO) test -p lm-engine --test policy -- --ignored --nocapture
 
 test-all: test test-audio ## Everything, including the audio integration tests
 

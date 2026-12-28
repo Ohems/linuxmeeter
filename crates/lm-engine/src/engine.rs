@@ -56,6 +56,10 @@ pub fn spawn() -> EngineHandle {
 /// are new: media class, application name, node name.
 type StreamKey = (String, String, String);
 
+fn playback_of((class, app, node): &StreamKey, name: &str) -> bool {
+    class == "Stream/Output/Audio" && (if app.is_empty() { node } else { app }) == name
+}
+
 fn stream_key(n: &NodeInfo) -> Option<StreamKey> {
     (n.media_class.starts_with("Stream/") && !n.name.starts_with("lm."))
         .then(|| (n.media_class.clone(), n.app.clone(), n.name.clone()))
@@ -95,7 +99,9 @@ struct Engine {
     metadata_id: Option<u32>,
     app_rules: crate::apps::Rules,
     sent_targets: HashMap<u32, u64>,
-    pending_release: std::collections::HashSet<String>,
+    pending_release: HashSet<u32>,
+    // A burst of new streams can straddle the graph-wide refresh deadline.
+    settle_until: HashMap<u32, std::time::Instant>,
     apps_due: Option<std::time::Instant>,
     default_sink: Option<String>,
     default_source: Option<String>,
@@ -137,11 +143,29 @@ struct Engine {
 }
 
 impl Engine {
-    fn install_rules(&mut self, mut rules: crate::apps::Rules, strips: &[StripState]) {
-        rules.retain(|name, dest| !name.trim().is_empty() &&
-            strips.iter().any(|s| s.id == *dest && s.kind == StripKind::Virtual));
-        self.pending_release.extend(self.app_rules.keys().filter(|n| !rules.contains_key(*n)).cloned());
-        self.pending_release.retain(|n| !rules.contains_key(n));
+    // A transient placement from an earlier profile must not take over when
+    // a saved rule is later cleared. Capture streams are independent.
+    fn forget_placements(&mut self, name: &str) {
+        let keep = |key: &StreamKey, _: &mut String| !playback_of(key, name);
+        self.restore.retain(keep);
+        self.placements.retain(keep);
+    }
+
+    fn install_rules(&mut self, mut rules: crate::apps::Rules) {
+        rules.retain(|name, _| !name.trim().is_empty());
+        for name in rules.keys() {
+            self.forget_placements(name);
+        }
+        // Only release running streams. A future stream in a profile without
+        // a rule must be left entirely to normal session policy.
+        for node in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n)) {
+            let name = crate::apps::key(node);
+            if rules.contains_key(name) {
+                self.pending_release.remove(&node.id);
+            } else if self.app_rules.contains_key(name) {
+                self.pending_release.insert(node.id);
+            }
+        }
         self.app_rules = rules;
         self.sent_targets.clear();
         self.schedule_apps();
@@ -149,7 +173,23 @@ impl Engine {
 
     fn managed(&self, node: &crate::registry::NodeInfo) -> bool {
         let key = crate::apps::key(node);
-        crate::apps::is_app_stream(node) && (self.app_rules.contains_key(key) || self.pending_release.contains(key))
+        crate::apps::is_app_stream(node) && (self.app_rules.contains_key(key) || self.pending_release.contains(&node.id))
+    }
+
+    fn hint_new_stream(&mut self, node: &NodeInfo) {
+        if !crate::apps::is_app_stream(node) || !self.app_rules.contains_key(crate::apps::key(node)) {
+            return;
+        }
+        self.settle_until.insert(node.id, std::time::Instant::now() + Duration::from_millis(400));
+        // Offer the target before the session manager's first link decision.
+        // Its own restore can run later. Leave sent_targets untouched for
+        // one normal reconciliation, then allow subsequent manual moves.
+        let Some((md, _)) = &self.metadata else { return };
+        if let Some(serial) = crate::apps::destination(
+            &self.model, &self.app_rules, &self.app.strips, node,
+        ) {
+            md.set_property(node.id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
+        }
     }
 
     fn schedule_apps(&mut self) {
@@ -161,18 +201,16 @@ impl Engine {
     fn apply_app_rules(&mut self) {
         self.apps_due = None;
         let Some((md, _)) = &self.metadata else { return };
-        let mut released = std::collections::HashSet::new();
-        for n in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n)) {
-            let name = crate::apps::key(n);
-            if self.pending_release.contains(name) {
-                md.set_property(n.id, "target.object", Some("Spa:Id"), Some("-1"));
-                released.insert(name.to_owned());
-                self.sent_targets.remove(&n.id);
-                self.restored.insert(n.id);
-            }
+        for id in self.pending_release.drain() {
+            md.set_property(id, "target.object", Some("Spa:Id"), Some("-1"));
+            self.sent_targets.remove(&id);
+            self.restored.insert(id);
         }
-        self.pending_release.retain(|name| !released.contains(name));
+        let now = std::time::Instant::now();
+        self.settle_until.retain(|_, until| *until > now);
+        self.apps_due = self.settle_until.values().copied().min();
         for (id, serial) in crate::apps::pending_moves(&self.model, &self.app_rules, &self.app.strips, &self.sent_targets) {
+            if self.settle_until.contains_key(&id) { continue; }
             md.set_property(id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
             self.sent_targets.insert(id, serial);
         }
@@ -185,15 +223,18 @@ impl Engine {
         }
         match strip {
             Some(id) if self.app.strips.iter().any(|s| s.id == id && s.kind == StripKind::Virtual) => {
-                self.pending_release.remove(&app);
                 self.app_rules.insert(app.clone(), id);
             }
-            None if self.app_rules.remove(&app).is_some() => {
-                self.pending_release.insert(app.clone());
-            }
+            None if self.app_rules.remove(&app).is_some() => {}
             _ => { self.send_state(); return; }
         }
-        for n in self.model.nodes.values().filter(|n| crate::apps::key(n) == app) {
+        self.forget_placements(&app);
+        for n in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n) && crate::apps::key(n) == app) {
+            if strip.is_none() {
+                self.pending_release.insert(n.id);
+            } else {
+                self.pending_release.remove(&n.id);
+            }
             self.sent_targets.remove(&n.id);
         }
         self.apply_app_rules();
@@ -322,7 +363,7 @@ impl Engine {
             .into_iter()
             .find_map(|n| Some((n.to_string(), crate::persist::load_profile(n)?)));
         if let Some((profile_name, p)) = saved {
-            self.install_rules(p.apps, &p.strips);
+            self.install_rules(p.apps);
             self.app.strips = p.strips;
             self.app.buses = p.buses;
             self.app.take_default_output = p.take_default_output;
@@ -609,6 +650,7 @@ impl Engine {
         else {
             return;
         };
+        if self.managed(out) { return; }
         let (key, device) = match (stream_key(out), stream_key(input)) {
             (Some(key), None) => (key, &input.name),
             (None, Some(key)) => (key, &out.name),
@@ -700,7 +742,7 @@ impl Engine {
     /// differ are reloaded), so audio keeps flowing. Otherwise the mixer is
     /// rebuilt.
     fn apply_profile(&mut self, name: String, mut p: crate::persist::Profile) {
-        self.install_rules(p.apps, &p.strips);
+        self.install_rules(p.apps);
         let same_layout = p.strips.len() == self.app.strips.len()
             && p.buses.len() == self.app.buses.len()
             && p.strips
@@ -881,7 +923,13 @@ impl Engine {
                 Some(pick)
             }
         };
-        let id = self.app.strips.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        // Don't accidentally give a missing assignment to an unrelated strip.
+        let mut id = self.app.strips.iter().map(|s| s.id).max().unwrap_or(0);
+        loop {
+            id = id.wrapping_add(1);
+            if id != 0 && !self.app.strips.iter().any(|s| s.id == id)
+                && !self.app_rules.values().any(|dest| *dest == id) { break; }
+        }
         let label = self.unique_label(match kind {
             StripKind::Hardware => "Mic",
             StripKind::Virtual => "Virtual",
@@ -951,11 +999,6 @@ impl Engine {
             return;
         };
         let strip = self.app.strips.remove(at);
-        self.app_rules.retain(|name, dest| {
-            if *dest != id { return true }
-            self.pending_release.insert(name.clone());
-            false
-        });
         self.schedule_apps();
         for b in &self.app.buses {
             self.links.set_route(&strip.out_node(), &b.in_node(), false);
@@ -1691,7 +1734,13 @@ impl Engine {
                     None => self.send_state(),
                 }
             }
-            EngineCommand::SetAppStrip { app, strip } => self.set_app_strip(app, strip),
+            EngineCommand::SetAppStrip { profile, app, strip } => {
+                if profile == self.app.profile_name {
+                    self.set_app_strip(app, strip);
+                } else {
+                    self.send_state();
+                }
+            }
             EngineCommand::RequestState => self.send_state(),
             EngineCommand::Beep { rising } => {
                 // Straight to the hardware: the remembered default device (never
@@ -1830,6 +1879,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
 /// What outlives a connection to PipeWire.
 struct Carry {
+    app_rules: crate::apps::Rules,
     app: AppState,
     /// `app` holds a mixer that was running, so rebuild that one.
     resuming: bool,
@@ -1903,6 +1953,7 @@ fn run(
     };
 
     let mut carry = Carry {
+        app_rules: Default::default(),
         app: AppState::default(),
         resuming: false,
         default_sink: None,
@@ -1963,9 +2014,10 @@ fn session(
         wanted_controls: HashSet::new(),
         metadata: None,
         metadata_id: None,
-        app_rules: Default::default(),
+        app_rules: carry.app_rules.clone(),
         sent_targets: Default::default(),
         pending_release: Default::default(),
+        settle_until: Default::default(),
         apps_due: None,
         default_sink: carry.default_sink.clone(),
         default_source: carry.default_source.clone(),
@@ -2008,6 +2060,7 @@ fn session(
                         if crate::apps::is_app_stream(&n) || name.starts_with("lm.strip.") {
                             e.schedule_apps();
                         }
+                        e.hint_new_stream(&n);
                         e.model.nodes.insert(global.id, n);
                         e.retarget_streams(&name, serial);
                         e.restore_streams();
@@ -2122,8 +2175,11 @@ fn session(
                 if e.model.nodes.contains_key(&id) || e.model.links.contains_key(&id) {
                     e.schedule_apps();
                 }
+                e.pending_release.remove(&id);
+                e.settle_until.remove(&id);
                 e.sent_targets.remove(&id);
                 e.model.remove_global(id);
+                for ids in e.pending_retarget.values_mut() { ids.retain(|stream| *stream != id); }
                 e.restored.remove(&id); // ids are reused
                 if e.metadata_id == Some(id) {
                     // WirePlumber is restarting; its new metadata is bound
@@ -2267,6 +2323,7 @@ fn session(
         carry.default_source = e.default_source.take();
         carry.pcm_seen = std::mem::take(&mut e.pcm_seen);
         carry.meters_on = e.meters_on;
+        carry.app_rules = std::mem::take(&mut e.app_rules);
         carry.restore = e.placements_to_restore();
     }
     Ok(())
@@ -2332,7 +2389,17 @@ fn parse_default_name(value: &str) -> Option<String> {
 mod tests {
     use super::{pcm_device_from_name, resolve_sink};
 
-    /// The engine's call: device numbers from the names, as without props.
+    #[test]
+    fn assigning_playback_only_forgets_matching_transient_placements() {
+        let matches = |class: &str, app: &str, node: &str| super::playback_of(
+            &(format!("Stream/{class}/Audio"), app.into(), node.into()), "Web");
+        assert!(matches("Output", "Web", "pid42"));
+        assert!(matches("Output", "", "Web"));
+        assert!(!matches("Output", "Other", "Web"));
+        assert!(!matches("Input", "Web", "Web"));
+    }
+
+    /// The engine’s call: device numbers from the names, as without props.
     fn resolve(target: &str, sinks: &[&str]) -> Option<String> {
         let sinks: Vec<(&str, Option<u32>)> = sinks.iter().map(|s| (*s, pcm_device_from_name(s))).collect();
         resolve_sink(target, pcm_device_from_name(target), &sinks)

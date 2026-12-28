@@ -63,7 +63,12 @@ const routes = (on: BusId[]): Record<BusId, boolean> =>
   Object.fromEntries(BUS_IDS.map((b) => [b, on.includes(b)])) as Record<BusId, boolean>;
 
 const state: AppState = {
-  apps: [{ name: "Firefox", strip: null, playing: true, targets: ["System"] }],
+  apps: [
+    { name: "Firefox", strip: 3, playing: true, targets: ["System", "Music"], streams: 3, onStrip: 2 },
+    { name: "Discord", strip: 5, playing: true, targets: ["Chat"], streams: 2, onStrip: 2 },
+    { name: "Music Player", strip: null, playing: true, targets: ["System"], streams: 1, onStrip: 0 },
+    { name: "discord", strip: 5, playing: false, targets: [], streams: 0, onStrip: 0 },
+  ],
   profileName: "Default",
   profiles: ["Default", "Gaming", "Recording"],
   takeDefaultOutput: false,
@@ -275,7 +280,13 @@ export const mockIpc: Ipc = {
   },
   setAppStrip: (app, strip) => {
     const a = state.apps?.find((x) => x.name === app);
-    if (a) a.strip = strip;
+    if (a && !a.playing && strip === null) {
+      state.apps = state.apps?.filter((x) => x !== a);
+    } else if (a) {
+      a.strip = strip;
+      a.onStrip = strip === null ? 0 : a.streams;
+      if (a.playing && strip !== null) a.targets = [findStrip(strip)?.label ?? "Unknown"];
+    }
     emitState();
     return Promise.resolve();
   },

@@ -1,204 +1,119 @@
 <script lang="ts">
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
+  import { appRows, filterRows, filters, stripOption, type AppFilter } from "../lib/utils/appRoutes";
+  import ToolDialog from "./ToolDialog.svelte";
+  import ToolIcon from "./ToolIcon.svelte";
 
+  let query = $state("");
+  let filter = $state<AppFilter>("All");
   let strips = $derived(mixer.strips.filter((s) => s.kind === "virtual"));
-
-  function choose(name: string, value: string) {
-    mixer.setAppStrip(name, value === "" ? null : Number(value));
-  }
-  function close() {
-    ui.appsOpen = false;
-  }
-  function onkeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") close();
-  }
+  let rows = $derived(appRows(mixer.apps, strips));
+  let found = $derived(filterRows(rows, query, "All"));
+  let visible = $derived(found.filter((r) => r.matches[filter]));
 </script>
 
-<svelte:window {onkeydown} />
-
-<!-- scrim click closes; Esc handled on window -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="scrim" onclick={(e) => e.target === e.currentTarget && close()}>
-  <div class="panel" role="dialog" aria-label="Apps">
-    <header>
-      <span class="title">APPS</span>
-      <button class="closebtn" title="Close" aria-label="Close" onclick={close}>
-        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.25" /></svg>
-      </button>
-    </header>
-    <p class="hint">Choose a preferred strip for this profile. Streams with the same name share a rule. Actual outputs appear below each name. Other audio controls can move a stream until it reopens.</p>
-
-    {#if mixer.apps.length === 0}
-      <p class="empty">Nothing is playing yet. Start some audio and it will appear here.</p>
-    {:else}
-      <ul>
-        {#each mixer.apps as app (app.name)}
-          <li>
-            <span class="dot" class:playing={app.playing} title={app.playing ? "Open now" : "Not running"}></span>
-            <span class="name" title={[app.name, ...app.targets].join(" · ")}>{app.name}
-              <small>{app.targets.join(", ") || (app.playing ? "No output linked" : "Closed")}</small>
-            </span>
-            <select
-              aria-label="Channel for {app.name}"
-              class:set={app.strip !== null}
-              value={app.strip === null ? "" : String(app.strip)}
-              onchange={(e) => choose(app.name, e.currentTarget.value)}
-            >
-              <option value="">not set</option>
-              {#each strips as s (s.id)}
-                <option value={String(s.id)}>{s.label}</option>
-              {/each}
-            </select>
-            <button
-              class="forget"
-              title="Forget this app"
-              aria-label="Forget {app.name}"
-              disabled={app.strip === null}
-              onclick={() => mixer.setAppStrip(app.name, null)}
-            >
-              ×
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
+<ToolDialog title="App routing" context={mixer.profileName} icon="apps" close={() => ui.appsOpen = false}>
+  <div class="toolbar">
+    <label class="search">
+      <ToolIcon name="search" />
+      <input class="tool-input" data-initial type="search" aria-label="Find an app or output"
+        placeholder="Find an app or output" bind:value={query} />
+    </label>
+    <div class="filters" role="group" aria-label="Filter apps">
+      {#each filters as item}
+        <button class="tool-btn" aria-pressed={filter === item} onclick={() => filter = item}
+          title={item === "Shared" ? "Multiple streams or similar names" : item}>
+          {item}<span>{found.filter((r) => r.matches[item]).length}</span>
+        </button>
+      {/each}
+    </div>
   </div>
-</div>
+  <p class="hint">One rule per exact app name, saved in this profile. Picking a strip moves all matching streams.</p>
+  <div class="row headings"><span>Application</span><span>Current output</span><span>Saved strip</span></div>
+  <!-- Keep the filters in place while narrowing a long list. -->
+  <div class="list" style:--rows={Math.max(1, Math.min(8, rows.length))}>
+    {#each visible as { app, similar, missing, mismatch }, i (app.name)}
+      {#if !app.playing && visible[i - 1]?.app.playing}<h3>Closed apps</h3>{/if}
+      <div class="row" class:offline={!app.playing}>
+        <div class="identity">
+          <strong title={app.name}>{similar ? JSON.stringify(app.name) : app.name}</strong>
+          <small>{!app.playing ? "Closed" : !app.streams ? "Open" : app.streams === 1 ? "1 stream" : app.streams + " streams"}
+            {similar ? " · Similar name" : ""}</small>
+        </div>
+        <div class="output">
+          {#each app.targets as target}
+            <span>{target}</span>
+          {:else}
+            <span>{app.playing ? "No linked output" : "Applies on open"}</span>
+          {/each}
+          {#if missing}<small class="warn">Saved strip missing</small>
+          {:else if mismatch}<small class="warn">{app.onStrip} of {app.streams} on saved strip</small>{/if}
+        </div>
+        <select class="tool-input" class:saved={app.strip !== null && !missing}
+          aria-label="Saved strip for {app.name}" value={app.strip === null ? "" : String(app.strip)}
+          onchange={(e) => mixer.setAppStrip(app.name, e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}>
+          <option value="">No rule</option>
+          {#if missing}<option disabled value={String(app.strip)}>Missing #{app.strip}</option>{/if}
+          {#each strips.filter((s) => !missing || s.id !== app.strip) as s (s.id)}
+            <option value={String(s.id)}>{stripOption(s, strips)}</option>
+          {/each}
+        </select>
+        {#if mismatch && !missing}
+          <button class="tool-btn" aria-label="Reapply rule for {app.name}"
+            title="Move all open streams back to the saved strip"
+            onclick={() => mixer.setAppStrip(app.name, app.strip)}>Reapply</button>
+        {:else if app.strip !== null}
+          <button class="clear" aria-label="Clear rule for {app.name}" title="Remove this profile’s rule"
+            onclick={() => mixer.setAppStrip(app.name, null)}>Clear</button>
+        {/if}
+      </div>
+    {:else}
+      <div class="empty">{!rows.length ? "Play audio to see apps here." : "No matching apps."}
+        {#if query || filter !== "All"}
+          <button class="tool-btn" onclick={() => { query = ""; filter = "All"; }}>Show all</button>
+        {/if}
+      </div>
+    {/each}
+  </div>
+  <p class="foot">{filter === "Shared" || visible.some((r) => r.similar)
+    ? "Shared shows multiple streams and similar names. Differences in case or spacing create separate rules."
+    : "Other audio controls can move a stream. Reapply restores the rule now. No rule clears the preference."}</p>
+</ToolDialog>
 
 <style>
-  small { display: block; opacity: 0.8; overflow: hidden; text-overflow: ellipsis; }
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    background: rgba(10, 11, 13, 0.7);
-    display: flex;
+  .toolbar, .filters, .search, .empty { display: flex; align-items: center; gap: 5px; }
+  .toolbar { gap: 12px; padding: 14px 16px 8px; }
+  .search { position: relative; flex: 1; min-width: 0; color: var(--text-2); }
+  .search :global(svg) { position: absolute; left: 8px; }
+  input { padding-left: 30px; }
+  .filters span { font: 10px var(--mono); opacity: .85; }
+  p, .empty { color: var(--text-2); font-size: 12px; margin: 0; line-height: 1.5; }
+  .hint { padding: 0 16px 12px; }
+  .foot { border-top: 1px solid var(--border-1); padding: 10px 16px; }
+  .list { overflow: auto; min-height: 0; height: min(57vh, calc(var(--rows) * 62px + 28px)); scrollbar-gutter: stable; }
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 155px 69px;
+    gap: 12px;
     align-items: center;
-    justify-content: center;
-  }
-  .panel {
-    width: min(420px, calc(100vw - 24px));
-    max-height: calc(100vh - 24px);
-    background: var(--bg-2);
-    border: 1px solid var(--border-1);
-    border-radius: 6px;
-    box-shadow: inset 0 1px 0 var(--hl-top), 0 8px 24px rgba(0, 0, 0, 0.6);
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .title {
-    flex: 1;
+    padding: 10px 16px;
     font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
+    border-bottom: 1px solid var(--border-0);
   }
-  .closebtn {
-    width: 24px;
-    height: 22px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-2);
-    border-radius: 2px;
-  }
-  .closebtn:hover {
-    background: var(--mute);
-    color: #fff;
-  }
-  .hint,
-  .empty {
-    margin: 0;
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--text-2);
-  }
-  .empty {
-    padding: 12px 0;
-    text-align: center;
-  }
-  ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    overflow: auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 4px 4px 8px;
-    background: var(--bg-3);
-    border-radius: 2px;
-  }
-  .dot {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    border: 1px solid var(--text-3);
-  }
-  .dot.playing {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12px;
-    color: var(--text-1);
-  }
-  select {
-    /* The native widget sits its text low and clips it when the page is zoomed
-       out, so draw our own with an arrow. */
-    appearance: none;
-    flex: none;
-    width: 130px;
-    height: 24px;
-    padding: 0 22px 0 8px;
-    line-height: 22px;
-    background: var(--bg-1)
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Cpath d='M2.5 4l2.5 2.5L7.5 4' fill='none' stroke='%23999' stroke-width='1.25'/%3E%3C/svg%3E")
-      no-repeat right 6px center;
-    color: var(--text-2);
-    border: 1px solid var(--border-0);
-    border-radius: 2px;
-    font-size: 12px;
-  }
-  option {
-    background: var(--bg-2);
-    color: var(--text-1);
-  }
-  select.set {
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-  .forget {
-    width: 22px;
-    height: 22px;
-    border-radius: 2px;
-    color: var(--text-2);
-    font-size: 14px;
-  }
-  .forget:hover:not(:disabled) {
-    background: var(--mute);
-    color: #fff;
-  }
-  .forget:disabled {
-    visibility: hidden;
-  }
+  .row:last-child { border-bottom: 0; }
+  .row:not(.headings):hover { background: var(--bg-3); }
+  .headings, h3 { background: var(--bg-1); padding: 7px 16px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-2); margin: 0; }
+  .identity, .output { overflow-wrap: anywhere; }
+  .identity { border-left: 2px solid var(--accent); padding-left: 9px; }
+  strong { white-space: pre-wrap; }
+  .offline .identity { border-color: var(--border-1); }
+  small, .output span { display: block; }
+  small { font-size: 11px; color: var(--text-2); margin-top: 3px; }
+  .warn { color: #f8aa62; }
+  .saved { color: var(--accent); }
+  .clear, .offline { color: var(--text-2); }
+  .clear { height: 26px; font-size: 11px; }
+  .clear:hover { color: var(--text-1); background: var(--bg-4); }
+  .empty { padding: 30px; gap: 12px; justify-content: center; }
 </style>

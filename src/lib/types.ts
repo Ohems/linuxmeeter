@@ -104,6 +104,8 @@ export interface AppRoute {
   strip: number | null;
   playing: boolean;
   targets: string[];
+  streams?: number;
+  onStrip?: number;
 }
 
 export interface AppState {

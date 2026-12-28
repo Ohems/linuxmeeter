@@ -237,7 +237,7 @@ class MixerStore {
   }
 
   setAppStrip(name: string, strip: number | null): void {
-    void ipc.setAppStrip(name, strip);
+    void ipc.setAppStrip(name, strip, this.profileName);
   }
 
   setDefaultOutput(on: boolean): void {

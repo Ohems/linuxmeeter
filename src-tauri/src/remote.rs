@@ -569,10 +569,18 @@ mod tests {
     fn phone_hides_local_apps() {
         let mut state = super::AppState::default();
         state.apps.push(lm_protocol::AppRoute {
-            name: "private-app".into(), strip: Some(3), playing: true, targets: vec!["private-sink".into()],
+            streams: 1, on_strip: 1, name: "private-app".into(), strip: Some(3), playing: true, targets: vec!["private-sink".into()],
         });
-        let json = super::phone_snapshot(state).unwrap();
-        assert!(!json.contains("private-") && !json.contains("\"apps\""));
+        let (tx, _rx) = pipewire::channel::channel();
+        let remote = Remote::new(tx, Arc::new(RwLock::new(Some(state.clone()))), |_| {});
+        let initial = state_message(&remote.inner).unwrap();
+        let mut updates = remote.inner.tx.subscribe();
+        remote.inner.clients.store(1, Ordering::Relaxed);
+        remote.publish_state(&state);
+        let update = updates.try_recv().unwrap();
+        for json in [initial.as_str(), update.as_ref()] {
+            assert!(!json.contains("private-") && !json.contains("\"apps\""));
+        }
     }
 
     use super::*;

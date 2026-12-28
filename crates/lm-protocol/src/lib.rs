@@ -383,6 +383,12 @@ pub struct AppRoute {
     pub strip: Option<StripId>,
     pub playing: bool,
     pub targets: Vec<String>,
+    /// Number of open playback nodes sharing this exact rule key.
+    #[serde(default)]
+    pub streams: usize,
+    /// Streams linked only to the requested virtual sink, counted once per node.
+    #[serde(default, rename = "onStrip")]
+    pub on_strip: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -443,7 +449,7 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
-    SetAppStrip { app: String, strip: Option<StripId> },
+    SetAppStrip { profile: String, app: String, strip: Option<StripId> },
     SetGain {
         target: Target,
         db: f32,

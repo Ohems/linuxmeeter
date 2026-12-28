@@ -445,6 +445,7 @@ thresholdDb = -1.0
 releaseMs = 50.0
 "#;
         let mut back: Profile = toml::from_str(OLD).expect("eq must be #[serde(default)]");
+        assert!(back.apps.is_empty());
         assert_eq!(back.strips[0].label, "System");
         assert_eq!(back.strips[0].gain_db, -6.0);
         // Profiles written before channel selection existed load with the

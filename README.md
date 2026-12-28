@@ -145,6 +145,32 @@ from source (below).
   completely when the app exits; WirePlumber is never left managing our
   volumes
 
+### Remember where apps play
+
+Start playback and open **APPS**. Choose a virtual strip to move all streams
+with that exact `application.name` (or `node.name` if absent). Browser profiles
+can share a name. **Shared** also finds similar spellings, which stay separate.
+**Current output** comes from graph links. **Off route** finds missing strips
+and streams outside their saved destination. Use **Reapply** after a manual move,
+or **No rule** to hand the stream back to session policy.
+
+Rules belong to the active profile and apply even when a program returns
+minutes later. Switching to a profile without a rule releases the previous
+assignment on open streams. A missing strip stays listed until you restore,
+replace or clear it. Linuxmeeter does not choose a substitute. WirePlumber
+may select its own default or remembered output.
+
+The mixer hints the target on stream creation and checks again after startup
+(about 400 ms). Manual moves then stand until reapply, stream or sink recreation,
+profile load or service restart. Session policy can still override a request,
+and a stream may briefly play elsewhere. This is not an isolation guarantee.
+A dead client may need restarting before it creates a stream. Recording streams
+and unassigned playback keep the existing 60-second reconnect behavior.
+
+Older profiles load with no rules. Profile files and backups include saved app
+names. The phone remote receives no app list or rules. Back up before downgrading,
+since older versions can discard assignments on save.
+
 ## Requirements
 
 - PipeWire ≥ 1.0 with WirePlumber and filter-chain LV2 support (Arch:
@@ -164,6 +190,11 @@ pnpm tauri build --no-bundle   # release binary at target/release/linuxmeeter
 Arch users: see `packaging/PKGBUILD` (git build) or `packaging/release/PKGBUILD`.
 
 ## Development notes
+
+- `make test-policy` optionally checks routing with a private PipeWire daemon,
+  WirePlumber 0.5 policy (no hardware monitors), pipewire-pulse and D-Bus.
+  Requires `pw-cat`, `pw-dump`, `pw-metadata`, `pacat`, `pactl` and
+  `dbus-run-session`. Allow two minutes for the late playback test.
 
 - `pnpm dev` in a plain browser runs the full UI against a **mock backend**
   with simulated meters — the design-iteration environment.

@@ -45,7 +45,9 @@
           {#each app.targets as target}
             <span>{target}</span>
           {:else}
-            <span>{app.playing ? "No linked output" : "Applies on open"}</span>
+            {#if app.playing || !missing}
+              <span>{app.playing ? "No linked output" : "Applies on open"}</span>
+            {/if}
           {/each}
           {#if missing}<small class="warn">Saved strip missing</small>
           {:else if mismatch}<small class="warn">{app.onStrip} of {app.streams} on saved strip</small>{/if}

@@ -2263,7 +2263,9 @@ fn session(
                 if e.metadata_id == Some(id) {
                     // WirePlumber is restarting; its new metadata is bound
                     // when it appears.
-                    e.release_policy_ports();
+                    if e.built {
+                        e.release_policy_ports();
+                    }
                     e.unbind_metadata();
                     e.moves.sent_targets.clear();
                     e.moves.requested.clear();

@@ -174,6 +174,20 @@ mod tests {
         (30, 2033, "lm.strip.3", "Audio/Sink", "lm.strip.3");
 
     #[test]
+    fn native_streams_without_an_application_name_use_the_node_name() {
+        let m = model(&[(5, 105, "native-node", "Stream/Output/Audio", ""), BROWSER]);
+        let rules = rules(&[("native-node", 3)]);
+        let rows = list(&m, &rules);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].playing);
+        assert_eq!(rows[0].name, "native-node");
+        assert_eq!(
+            pending_moves(&m, &rules, &[strip(3, StripKind::Virtual)], &HashMap::new()),
+            [(5, 2033)]
+        );
+    }
+
+    #[test]
     fn only_other_peoples_playback_streams_count_as_apps() {
         let m = model(&[
             stream(1, "Firefox"),

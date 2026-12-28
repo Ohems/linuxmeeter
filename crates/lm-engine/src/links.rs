@@ -34,6 +34,11 @@ pub struct LinkManager {
 }
 
 impl LinkManager {
+    /// Drop only our own proxies, preserving the requested routing matrix.
+    pub fn release_ports(&mut self) {
+        self.held.clear();
+    }
+
     pub fn set_route(&mut self, output_node: &str, input_node: &str, enabled: bool) {
         self.set_route_pair(output_node, input_node, None, enabled);
     }

@@ -168,7 +168,9 @@ may select its own default or remembered output.
 The mixer hints the target on stream creation and checks again after startup
 (about 400 ms). Manual moves then stand until reapply, stream or sink recreation,
 profile load or service restart. Session policy can still override a request,
-and a stream may briefly play elsewhere. This is not an isolation guarantee.
+and a stream may briefly play elsewhere. When the session manager goes away
+or returns, the mixer releases its own links for about half a second so the
+manager can reconfigure the ports, then restores the current routing matrix. This is not an isolation guarantee.
 A dead client may need restarting before it creates a stream. Recording streams
 and unassigned playback keep the existing 60-second reconnect behavior.
 

@@ -156,6 +156,7 @@ struct Engine {
     metadata: Option<(Metadata, Box<dyn ProxyListener>)>,
     /// Global id of `metadata`; it goes away when WirePlumber restarts.
     metadata_id: Option<u32>,
+    resume_links: Option<std::time::Instant>,
     app_rules: crate::apps::Rules,
     moves: StreamMoves,
     apps_due: Option<std::time::Instant>,
@@ -1346,7 +1347,20 @@ impl Engine {
             .next()
     }
 
+    // WirePlumber configures existing nodes serially after a restart. A busy
+    // mixer port can stall the rest of that queue, leaving even unrelated
+    // clients unlinked despite correct target metadata. Free our links for
+    // port negotiation, then rebuild from the latest desired routes. Bound
+    // the pause even if the session manager never comes back.
+    fn release_policy_ports(&mut self) {
+        self.links.release_ports();
+        self.resume_links = Some(std::time::Instant::now() + Duration::from_millis(500));
+    }
+
     fn reconcile(&mut self) {
+        if self.resume_links.is_some() {
+            return;
+        }
         self.sync_bus_outputs();
         let Engine {
             links, core, model, ..
@@ -2067,6 +2081,7 @@ fn session(
         wanted_controls: HashSet::new(),
         metadata: None,
         metadata_id: None,
+        resume_links: None,
         app_rules: carry.app_rules.clone(),
         moves: StreamMoves::default(),
         apps_due: None,
@@ -2207,6 +2222,9 @@ fn session(
                                 .register();
                             e.metadata = Some((md, Box::new(listener)));
                             e.metadata_id = Some(global.id);
+                            if e.built {
+                                e.release_policy_ports();
+                            }
                             e.schedule_apps();
                             // WirePlumber came up after the mixer was built.
                             if e.built && e.app.take_default_output {
@@ -2229,6 +2247,7 @@ fn session(
                 if e.metadata_id == Some(id) {
                     // WirePlumber is restarting; its new metadata is bound
                     // when it appears.
+                    e.release_policy_ports();
                     e.unbind_metadata();
                     e.moves.sent_targets.clear();
                     e.moves.requested.clear();
@@ -2310,6 +2329,10 @@ fn session(
             if !e.beeps.is_empty() {
                 let now = std::time::Instant::now();
                 e.beeps.retain(|b| !b.is_done(now));
+            }
+            if e.resume_links.is_some_and(|due| std::time::Instant::now() >= due) {
+                e.resume_links = None;
+                e.reconcile();
             }
             if e.built && e.apps_due.is_some_and(|t| t <= std::time::Instant::now()) {
                 e.apply_app_rules();

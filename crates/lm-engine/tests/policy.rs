@@ -121,6 +121,31 @@ fn graph() -> Vec<Value> {
     assert!(out.status.success());
     serde_json::from_slice(&out.stdout).unwrap()
 }
+fn check_output_path(strip: &str) {
+    let g = graph();
+    let id = |name: &str| {
+        &g.iter()
+            .find(|n| n["info"]["props"]["node.name"] == name)
+            .unwrap()["id"]
+    };
+    for (from, to) in [
+        (strip, "lm.bus.a1.in"),
+        ("lm.bus.a1.out", "alsa_output.lm-test-sink"),
+    ] {
+        let (out, input) = (id(from), id(to));
+        let channels = g
+            .iter()
+            .filter(|l| {
+                l["type"] == "PipeWire:Interface:Link"
+                    && &l["info"]["output-node-id"] == out
+                    && &l["info"]["input-node-id"] == input
+            })
+            .count();
+        println!("{from} -> {to}: {channels} links");
+        assert_eq!(channels, 2);
+    }
+}
+
 fn manual(app: &str, dest: &str) {
     let objects = graph();
     let stream = objects
@@ -365,13 +390,18 @@ fn policy_moves() {
     drop(engine);
     let engine = Mixer(spawn());
     linked(app, &music.node_base());
-    manual(app, &chat.node_base());
-    linked(app, &chat.node_base());
-    println!("Restart WirePlumber");
-    wp.terminate();
-    until(|| !has_metadata());
-    let wp = policy();
-    linked(app, &music.node_base());
+    let mut wp = wp;
+    // Repeated restarts expose activation races with existing mixer links.
+    for i in 1..=3 {
+        manual(app, &chat.node_base());
+        linked(app, &chat.node_base());
+        println!("Restart WirePlumber {i}");
+        wp.terminate();
+        until(|| !has_metadata());
+        wp = policy();
+        linked(app, &music.node_base());
+        check_output_path(&music.out_node());
+    }
     let server = pulse();
     let player = Process::pulse_player();
     linked("PulseTest", &system.node_base());

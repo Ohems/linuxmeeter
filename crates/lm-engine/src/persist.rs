@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub apps: std::collections::BTreeMap<String, lm_protocol::StripId>,
     #[serde(default)]
     pub take_default_output: bool,
     /// The hardware output the volume keys control in this profile
@@ -212,6 +214,7 @@ mod tests {
 
     fn profile(strips: Vec<StripState>) -> Profile {
         Profile {
+            apps: Default::default(),
             take_default_output: false,
             volume_device: None,
             strips,
@@ -366,6 +369,9 @@ mod tests {
             strip(2, StripKind::Virtual),
         ]);
         p.take_default_output = true;
+        for key in ["Web Player", "web player", "org.example.App", " Web Player "] {
+            p.apps.insert(key.into(), 2);
+        }
         p.strips[0].gain_db = -13.5;
         p.strips[0].routes.insert(BusId::B1, true);
         p.strips[0].gate.enabled = true;
@@ -377,6 +383,7 @@ mod tests {
         let back: Profile = toml::from_str(&text).expect("deserialize");
 
         assert!(back.take_default_output);
+        assert_eq!(back.apps, p.apps);
         assert_eq!(back.strips[0].gain_db, -13.5);
         assert_eq!(back.strips[0].routes[&BusId::B1], true);
         assert_eq!(back.strips[0].gate.threshold_db, -33.0);
@@ -442,6 +449,7 @@ thresholdDb = -1.0
 releaseMs = 50.0
 "#;
         let mut back: Profile = toml::from_str(OLD).expect("eq must be #[serde(default)]");
+        assert!(back.apps.is_empty());
         assert_eq!(back.strips[0].label, "System");
         assert_eq!(back.strips[0].gain_db, -6.0);
         // Profiles written before channel selection existed load with the

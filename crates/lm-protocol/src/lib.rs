@@ -377,9 +377,25 @@ pub struct DeviceInfo {
     pub id: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppRoute {
+    pub name: String,
+    pub strip: Option<StripId>,
+    pub playing: bool,
+    pub targets: Vec<String>,
+    /// Number of open playback nodes sharing this exact rule key.
+    #[serde(default)]
+    pub streams: usize,
+    /// Streams linked only to the requested virtual sink, counted once per node.
+    #[serde(default, rename = "onStrip")]
+    pub on_strip: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppRoute>,
     pub strips: Vec<StripState>,
     pub buses: Vec<BusState>,
     pub devices: Vec<DeviceInfo>,
@@ -433,6 +449,7 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    SetAppStrip { profile: String, app: String, strip: Option<StripId> },
     SetGain {
         target: Target,
         db: f32,
@@ -794,6 +811,7 @@ mod tests {
             }],
             profile_name: "Default".into(),
             profiles: vec!["Default".into()],
+            apps: vec![],
             take_default_output: true,
             volume_device: None,
         })

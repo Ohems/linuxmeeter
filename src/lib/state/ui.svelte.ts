@@ -16,6 +16,7 @@ function cached(): string | null {
 /** Transient UI state that isn't mixer state (open panels, etc.). */
 
 class UiStore {
+  appsOpen = $state(false);
   /** Strip id whose EQ panel is open, or null. */
   eqStrip = $state<number | null>(null);
   /** A bus whose output EQ panel is open, or null. */

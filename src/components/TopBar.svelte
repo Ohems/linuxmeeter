@@ -53,6 +53,7 @@
       AUTOSTART
     </button>
   </div>
+  <button class="toggle" title="Remember playback destinations" onclick={() => (ui.appsOpen = true)}>APPS</button>
   <button class="iconbtn" title="Settings and global shortcuts" onclick={() => (ui.settingsOpen = true)}>
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25" />

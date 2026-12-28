@@ -1,0 +1,47 @@
+/* App routing dialog controls. */
+.tool-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  color: var(--text-2);
+  border-radius: 3px;
+}
+.tool-close:hover { color: var(--text-1); background: var(--bg-4); }
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 9px;
+  font: 600 11px var(--ui);
+  background: var(--bg-3);
+  color: var(--text-2);
+  border: 1px solid var(--border-1);
+  box-shadow: inset 0 1px var(--hl-top);
+  border-radius: 3px;
+}
+.tool-btn:hover:not(:disabled) { background: var(--bg-4); color: var(--text-1); }
+.tool-btn:is(.selected,[aria-pressed=true]) { border-color: var(--accent); background: var(--accent-glow); color: var(--accent); }
+.tool-btn:disabled { opacity: .54; cursor: default; }
+.tool-input {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  height: 29px;
+  padding: 0 7px;
+  border: 1px solid var(--border-1);
+  border-radius: 3px;
+  color: var(--text-1);
+  background: var(--bg-1);
+  font: 12px var(--ui);
+  text-overflow: ellipsis;
+}
+.tool-input:focus-visible { border-color: var(--accent); outline: none; }
+.tool-input:disabled { opacity: .6; }
+.tool-input::placeholder { color: var(--text-2); }
+select.tool-input { cursor: pointer; }
+select.tool-input option { color: var(--text-1); background: var(--bg-2); }

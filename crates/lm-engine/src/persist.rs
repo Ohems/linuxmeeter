@@ -369,6 +369,9 @@ mod tests {
             strip(2, StripKind::Virtual),
         ]);
         p.take_default_output = true;
+        for key in ["Web Player", "web player", "org.example.App", " Web Player "] {
+            p.apps.insert(key.into(), 2);
+        }
         p.strips[0].gain_db = -13.5;
         p.strips[0].routes.insert(BusId::B1, true);
         p.strips[0].gate.enabled = true;
@@ -380,6 +383,7 @@ mod tests {
         let back: Profile = toml::from_str(&text).expect("deserialize");
 
         assert!(back.take_default_output);
+        assert_eq!(back.apps, p.apps);
         assert_eq!(back.strips[0].gain_db, -13.5);
         assert_eq!(back.strips[0].routes[&BusId::B1], true);
         assert_eq!(back.strips[0].gate.threshold_db, -33.0);

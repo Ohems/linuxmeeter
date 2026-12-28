@@ -449,6 +449,8 @@ fn policy_moves() {
         "value:'{}'",
         sink["info"]["props"]["object.serial"]
     )));
+    assign(&engine, app, None);
+    linked(app, &chat.node_base());
     send(&engine, profile("Default"));
     linked(app, &music.node_base());
     drop(engine);

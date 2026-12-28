@@ -74,6 +74,9 @@ const RESTORE_WINDOW: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct StreamMoves {
     sent_targets: HashMap<u32, u64>,
+    // Includes initial hints. Unlike the per-profile send cache, this tracks
+    // which live streams we have actually asked policy to move.
+    requested: HashSet<u32>,
     pending_release: HashSet<u32>,
     // A burst of new streams can straddle the graph-wide refresh deadline.
     settle_until: HashMap<u32, std::time::Instant>,
@@ -94,7 +97,15 @@ impl StreamMoves {
         });
     }
 
+    fn release(&mut self, id: u32) {
+        self.cancel_reload(id);
+        if self.requested.remove(&id) {
+            self.pending_release.insert(id);
+        }
+    }
+
     fn remove(&mut self, id: u32) {
+        self.requested.remove(&id);
         self.cancel_reload(id);
         self.pending_release.remove(&id);
         self.settle_until.remove(&id);
@@ -198,13 +209,11 @@ impl Engine {
         // a rule must be left entirely to normal session policy.
         for node in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n)) {
             let name = crate::apps::key(node);
-            if rules.contains_key(name) || self.app_rules.contains_key(name) {
-                self.moves.cancel_reload(node.id);
-            }
             if rules.contains_key(name) {
+                self.moves.cancel_reload(node.id);
                 self.moves.pending_release.remove(&node.id);
             } else if self.app_rules.contains_key(name) {
-                self.moves.pending_release.insert(node.id);
+                self.moves.release(node.id);
             }
         }
         self.app_rules = rules;
@@ -228,6 +237,7 @@ impl Engine {
         if let Some(serial) = crate::apps::destination(
             &self.model, &self.app_rules, &self.app.strips, node,
         ) {
+            self.moves.requested.insert(node.id);
             md.set_property(node.id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
         }
     }
@@ -252,12 +262,15 @@ impl Engine {
         for (id, serial) in crate::apps::pending_moves(&self.model, &self.app_rules, &self.app.strips, &self.moves.sent_targets) {
             if self.moves.settle_until.contains_key(&id) { continue; }
             md.set_property(id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
+            self.moves.requested.insert(id);
             self.moves.sent_targets.insert(id, serial);
         }
     }
 
     fn set_app_strip(&mut self, app: String, strip: Option<StripId>) {
-        if !self.app.apps.iter().any(|a| a.name == app) {
+        if !self.app_rules.contains_key(&app) && !self.model.nodes.values()
+            .any(|n| crate::apps::is_app_stream(n) && crate::apps::key(n) == app)
+        {
             self.send_state();
             return;
         }
@@ -270,10 +283,11 @@ impl Engine {
         }
         self.forget_placements(&app);
         for n in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n) && crate::apps::key(n) == app) {
-            self.moves.cancel_reload(n.id);
+            self.moves.settle_until.remove(&n.id);
             if strip.is_none() {
-                self.moves.pending_release.insert(n.id);
+                self.moves.release(n.id);
             } else {
+                self.moves.cancel_reload(n.id);
                 self.moves.pending_release.remove(&n.id);
             }
             self.moves.sent_targets.remove(&n.id);
@@ -2217,6 +2231,8 @@ fn session(
                     // when it appears.
                     e.unbind_metadata();
                     e.moves.sent_targets.clear();
+                    e.moves.requested.clear();
+                    e.moves.pending_release.clear();
                 }
                 {
                     let Engine { links, model, .. } = &mut *e;
@@ -2424,7 +2440,11 @@ mod tests {
     fn stream_id_reuse_does_not_revive_old_moves_or_suppress_new_ones() {
         let mut moves = super::StreamMoves::default();
         moves.sent_targets.insert(9, 400);
-        moves.pending_release.insert(9);
+        moves.release(9);
+        assert!(moves.pending_release.is_empty(), "no reset for an unresolved rule");
+        moves.requested.insert(9);
+        moves.release(9);
+        assert!(moves.pending_release.contains(&9));
         moves.settle_until.insert(9, std::time::Instant::now());
         moves.restored.insert(9);
         moves.pending_retarget.insert("lm.strip.3".into(), vec![9, 42]);

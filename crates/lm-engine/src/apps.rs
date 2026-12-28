@@ -34,6 +34,16 @@ pub fn is_app_stream(node: &NodeInfo) -> bool {
 pub fn list(model: &GraphModel, rules: &Rules) -> Vec<AppRoute> {
     // An assignment is a request. List the actual destinations separately,
     // including multiple streams or a manual move in another control panel.
+    // Description is a display label, not an identity. Disambiguate
+    // matching labels even if only one of those outputs is linked.
+    let mut labels = HashMap::new();
+    for sink in model
+        .nodes
+        .values()
+        .filter(|n| n.media_class == "Audio/Sink")
+    {
+        *labels.entry(&sink.description).or_insert(0usize) += 1;
+    }
     let mut targets = BTreeMap::<&str, std::collections::BTreeSet<String>>::new();
     // Count nodes, not links (usually one link per channel). A stream can be
     // unlinked or split, and distinct sinks can have the same display name.
@@ -53,7 +63,11 @@ pub fn list(model: &GraphModel, rules: &Rules) -> Vec<AppRoute> {
             targets
                 .entry(key(stream))
                 .or_default()
-                .insert(sink.description.clone());
+                .insert(if labels[&sink.description] > 1 {
+                    format!("{} · node #{}", sink.description, sink.id)
+                } else {
+                    sink.description.clone()
+                });
         }
     }
     let mut counts: BTreeMap<&str, (usize, usize)> =
@@ -251,7 +265,7 @@ mod tests {
             );
         }
         let rows = list(&m, &rules(&[("Chat", 3)]));
-        assert_eq!(rows[0].targets, ["Same"]);
+        assert_eq!(rows[0].targets, ["Same · node #30", "Same · node #31"]);
         assert_eq!((rows[0].streams, rows[0].on_strip), (4, 1));
     }
 

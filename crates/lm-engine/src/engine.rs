@@ -2267,9 +2267,10 @@ fn session(
                         e.release_policy_ports();
                     }
                     e.unbind_metadata();
+                    // Live streams survive a policy restart. Keep ownership
+                    // and queued clears until new metadata arrives or the
+                    // stream itself vanishes, even across a profile switch.
                     e.moves.sent_targets.clear();
-                    e.moves.requested.clear();
-                    e.moves.pending_release.clear();
                 }
                 {
                     let Engine { links, model, .. } = &mut *e;

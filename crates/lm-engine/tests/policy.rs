@@ -430,6 +430,21 @@ fn policy_moves() {
         linked(app, &music.node_base());
         check_output_path(&music.out_node());
     }
+    println!("Clear a live rule while WirePlumber is offline");
+    wp.terminate();
+    until(|| !has_metadata());
+    assign(&engine, app, None);
+    until(|| {
+        state(&engine)
+            .apps
+            .iter()
+            .any(|a| a.name == app && a.strip.is_none())
+    });
+    wp = policy();
+    linked(app, &system.node_base());
+    assign(&engine, app, Some(music.id));
+    linked(app, &music.node_base());
+    check_output_path(&music.out_node());
     let server = pulse();
     let player = Process::pulse_player();
     linked("PulseTest", &system.node_base());

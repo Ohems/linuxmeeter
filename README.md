@@ -156,7 +156,12 @@ or **No rule** to hand the stream back to session policy.
 
 Rules belong to the active profile and apply even when a program returns
 minutes later. Switching to a profile without a rule releases the previous
-assignment on open streams. A missing strip stays listed until you restore,
+assignment on open streams. Closed apps have no stream to reset. Clearing a
+closed rule or changing profiles while the app is closed leaves WirePlumber's
+own remembered output intact, which can be the same strip. To reset that
+choice too, clear the rule during playback or move the stream manually.
+
+A missing strip stays listed until you restore,
 replace or clear it. Linuxmeeter does not choose a substitute. WirePlumber
 may select its own default or remembered output.
 

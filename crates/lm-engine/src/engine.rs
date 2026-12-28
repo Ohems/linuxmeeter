@@ -69,6 +69,54 @@ fn stream_key(n: &NodeInfo) -> Option<StreamKey> {
 /// return when playback is started again.
 const RESTORE_WINDOW: Duration = Duration::from_secs(60);
 
+/// Everything keyed by the lifetime of one registry stream. PipeWire can
+/// immediately reuse an ID for a different program after global_remove.
+#[derive(Default)]
+struct StreamMoves {
+    sent_targets: HashMap<u32, u64>,
+    pending_release: HashSet<u32>,
+    // A burst of new streams can straddle the graph-wide refresh deadline.
+    settle_until: HashMap<u32, std::time::Instant>,
+    /// Program streams (global ids) that were playing into / recording from
+    /// one of our devices when it was reloaded, keyed by that device's
+    /// node.name. When the device comes back they are pointed at it again —
+    /// otherwise the session manager leaves them on the fallback device.
+    pending_retarget: HashMap<String, Vec<u32>>,
+    /// Streams (global ids) `restore` was applied to.
+    restored: HashSet<u32>,
+}
+
+impl StreamMoves {
+    fn cancel_reload(&mut self, id: u32) {
+        self.pending_retarget.retain(|_, ids| {
+            ids.retain(|stream| *stream != id);
+            !ids.is_empty()
+        });
+    }
+
+    fn remove(&mut self, id: u32) {
+        self.cancel_reload(id);
+        self.pending_release.remove(&id);
+        self.settle_until.remove(&id);
+        self.sent_targets.remove(&id);
+        self.restored.remove(&id);
+    }
+
+    fn managed(&self, node: &NodeInfo, rules: &crate::apps::Rules) -> bool {
+        crate::apps::is_app_stream(node)
+            && (rules.contains_key(crate::apps::key(node)) || self.pending_release.contains(&node.id))
+    }
+
+    fn transient_target<'a>(
+        &self, node: &NodeInfo, rules: &crate::apps::Rules, restore: &'a HashMap<StreamKey, String>,
+    ) -> Option<&'a String> {
+        if self.managed(node, rules) || self.restored.contains(&node.id) {
+            return None;
+        }
+        restore.get(&stream_key(node)?)
+    }
+}
+
 struct Engine {
     context: ContextRc,
     core: CoreRc,
@@ -98,10 +146,7 @@ struct Engine {
     /// Global id of `metadata`; it goes away when WirePlumber restarts.
     metadata_id: Option<u32>,
     app_rules: crate::apps::Rules,
-    sent_targets: HashMap<u32, u64>,
-    pending_release: HashSet<u32>,
-    // A burst of new streams can straddle the graph-wide refresh deadline.
-    settle_until: HashMap<u32, std::time::Instant>,
+    moves: StreamMoves,
     apps_due: Option<std::time::Instant>,
     default_sink: Option<String>,
     default_source: Option<String>,
@@ -116,11 +161,6 @@ struct Engine {
     meters_on: bool,
     /// Whether the output taps also measure a spectrum (shared with them).
     spectrum: Arc<AtomicBool>,
-    /// Program streams (global ids) that were playing into / recording from
-    /// one of our devices when it was reloaded, keyed by that device's
-    /// node.name. When the device comes back they are pointed at it again —
-    /// otherwise the session manager leaves them on the fallback device.
-    pending_retarget: HashMap<String, Vec<u32>>,
     /// The device of ours each program's streams were last linked to. Kept when
     /// the stream goes away: on a restart programs often vanish before PipeWire.
     placements: HashMap<StreamKey, String>,
@@ -129,8 +169,6 @@ struct Engine {
     restore: HashMap<StreamKey, String>,
     /// End of the time in which `restore` applies; set once the mixer is back.
     restore_until: Option<std::time::Instant>,
-    /// Streams (global ids) `restore` was applied to.
-    restored: HashSet<u32>,
     /// The session's current default output and input, ours included.
     session_defaults: [Option<String>; 2],
     /// A bus -> (its output node, the sink it is linked to). The A buses'
@@ -160,27 +198,29 @@ impl Engine {
         // a rule must be left entirely to normal session policy.
         for node in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n)) {
             let name = crate::apps::key(node);
+            if rules.contains_key(name) || self.app_rules.contains_key(name) {
+                self.moves.cancel_reload(node.id);
+            }
             if rules.contains_key(name) {
-                self.pending_release.remove(&node.id);
+                self.moves.pending_release.remove(&node.id);
             } else if self.app_rules.contains_key(name) {
-                self.pending_release.insert(node.id);
+                self.moves.pending_release.insert(node.id);
             }
         }
         self.app_rules = rules;
-        self.sent_targets.clear();
+        self.moves.sent_targets.clear();
         self.schedule_apps();
     }
 
     fn managed(&self, node: &crate::registry::NodeInfo) -> bool {
-        let key = crate::apps::key(node);
-        crate::apps::is_app_stream(node) && (self.app_rules.contains_key(key) || self.pending_release.contains(&node.id))
+        self.moves.managed(node, &self.app_rules)
     }
 
     fn hint_new_stream(&mut self, node: &NodeInfo) {
         if !crate::apps::is_app_stream(node) || !self.app_rules.contains_key(crate::apps::key(node)) {
             return;
         }
-        self.settle_until.insert(node.id, std::time::Instant::now() + Duration::from_millis(400));
+        self.moves.settle_until.insert(node.id, std::time::Instant::now() + Duration::from_millis(400));
         // Offer the target before the session manager's first link decision.
         // Its own restore can run later. Leave sent_targets untouched for
         // one normal reconciliation, then allow subsequent manual moves.
@@ -201,18 +241,18 @@ impl Engine {
     fn apply_app_rules(&mut self) {
         self.apps_due = None;
         let Some((md, _)) = &self.metadata else { return };
-        for id in self.pending_release.drain() {
+        for id in self.moves.pending_release.drain() {
             md.set_property(id, "target.object", Some("Spa:Id"), Some("-1"));
-            self.sent_targets.remove(&id);
-            self.restored.insert(id);
+            self.moves.sent_targets.remove(&id);
+            self.moves.restored.insert(id);
         }
         let now = std::time::Instant::now();
-        self.settle_until.retain(|_, until| *until > now);
-        self.apps_due = self.settle_until.values().copied().min();
-        for (id, serial) in crate::apps::pending_moves(&self.model, &self.app_rules, &self.app.strips, &self.sent_targets) {
-            if self.settle_until.contains_key(&id) { continue; }
+        self.moves.settle_until.retain(|_, until| *until > now);
+        self.apps_due = self.moves.settle_until.values().copied().min();
+        for (id, serial) in crate::apps::pending_moves(&self.model, &self.app_rules, &self.app.strips, &self.moves.sent_targets) {
+            if self.moves.settle_until.contains_key(&id) { continue; }
             md.set_property(id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
-            self.sent_targets.insert(id, serial);
+            self.moves.sent_targets.insert(id, serial);
         }
     }
 
@@ -230,12 +270,13 @@ impl Engine {
         }
         self.forget_placements(&app);
         for n in self.model.nodes.values().filter(|n| crate::apps::is_app_stream(n) && crate::apps::key(n) == app) {
+            self.moves.cancel_reload(n.id);
             if strip.is_none() {
-                self.pending_release.insert(n.id);
+                self.moves.pending_release.insert(n.id);
             } else {
-                self.pending_release.remove(&n.id);
+                self.moves.pending_release.remove(&n.id);
             }
-            self.sent_targets.remove(&n.id);
+            self.moves.sent_targets.remove(&n.id);
         }
         self.apply_app_rules();
         self.send_state();
@@ -315,7 +356,7 @@ impl Engine {
 
     fn unbind_metadata(&mut self) {
         self.metadata_id = None;
-        self.restored.clear(); // the targets went with it
+        self.moves.restored.clear(); // the targets went with it
         if let Some((md, listener)) = self.metadata.take() {
             drop(listener); // before the proxy it listens on
             drop(md);
@@ -607,7 +648,7 @@ impl Engine {
             })
             .filter(|id| {
                 self.model.nodes.get(id).is_some_and(|n| {
-                    !n.name.starts_with("lm.") && n.media_class.starts_with("Stream/")
+                    !self.managed(n) && !n.name.starts_with("lm.") && n.media_class.starts_with("Stream/")
                 })
             })
             .collect();
@@ -615,14 +656,14 @@ impl Engine {
         ids.dedup();
         if !ids.is_empty() {
             tracing::debug!("{node_name}: will re-target streams {ids:?} after reload");
-            self.pending_retarget.insert(node_name.to_string(), ids);
+            self.moves.pending_retarget.insert(node_name.to_string(), ids);
         }
     }
 
     /// Our device `name` (re)appeared with `serial`: send the streams that were
     /// using it back, the same way a "move stream" in a volume control does.
     fn retarget_streams(&mut self, name: &str, serial: u64) {
-        let Some(ids) = self.pending_retarget.remove(name) else {
+        let Some(ids) = self.moves.pending_retarget.remove(name) else {
             return;
         };
         let Some((md, _)) = &self.metadata else {
@@ -681,7 +722,7 @@ impl Engine {
 
     fn end_restore(&mut self) {
         self.restore.clear();
-        self.restored.clear();
+        self.moves.restored.clear();
         self.restore_until = None;
     }
 
@@ -699,10 +740,7 @@ impl Engine {
             return;
         };
         for n in self.model.nodes.values() {
-            if self.managed(n) || self.restored.contains(&n.id) {
-                continue;
-            }
-            let Some(device) = stream_key(n).and_then(|k| self.restore.get(&k)) else {
+            let Some(device) = self.moves.transient_target(n, &self.app_rules, &self.restore) else {
                 continue;
             };
             let Some(serial) = self.model.node_by_name(device).map(|d| d.serial) else {
@@ -710,7 +748,7 @@ impl Engine {
             };
             tracing::info!("{} goes back to {device}", if n.app.is_empty() { &n.name } else { &n.app });
             md.set_property(n.id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
-            self.restored.insert(n.id);
+            self.moves.restored.insert(n.id);
         }
     }
 
@@ -821,6 +859,7 @@ impl Engine {
         if p.take_default_output != self.app.take_default_output {
             self.apply_default_output(p.take_default_output);
         }
+        self.sync_online();
         self.send_state();
         self.save_now();
     }
@@ -2015,9 +2054,7 @@ fn session(
         metadata: None,
         metadata_id: None,
         app_rules: carry.app_rules.clone(),
-        sent_targets: Default::default(),
-        pending_release: Default::default(),
-        settle_until: Default::default(),
+        moves: StreamMoves::default(),
         apps_due: None,
         default_sink: carry.default_sink.clone(),
         default_source: carry.default_source.clone(),
@@ -2028,13 +2065,11 @@ fn session(
         seq: 0,
         meters_on: carry.meters_on,
         spectrum: carry.spectrum.clone(),
-        pending_retarget: HashMap::new(),
         bus_outputs: HashMap::new(),
         pcm_seen: carry.pcm_seen.clone(),
         placements: HashMap::new(),
         restore: carry.restore.clone(),
         restore_until: None,
-        restored: HashSet::new(),
         session_defaults: [None, None],
     }));
 
@@ -2175,17 +2210,13 @@ fn session(
                 if e.model.nodes.contains_key(&id) || e.model.links.contains_key(&id) {
                     e.schedule_apps();
                 }
-                e.pending_release.remove(&id);
-                e.settle_until.remove(&id);
-                e.sent_targets.remove(&id);
+                e.moves.remove(id);
                 e.model.remove_global(id);
-                for ids in e.pending_retarget.values_mut() { ids.retain(|stream| *stream != id); }
-                e.restored.remove(&id); // ids are reused
                 if e.metadata_id == Some(id) {
                     // WirePlumber is restarting; its new metadata is bound
                     // when it appears.
                     e.unbind_metadata();
-                    e.sent_targets.clear();
+                    e.moves.sent_targets.clear();
                 }
                 {
                     let Engine { links, model, .. } = &mut *e;
@@ -2390,6 +2421,34 @@ mod tests {
     use super::{pcm_device_from_name, resolve_sink};
 
     #[test]
+    fn stream_id_reuse_does_not_revive_old_moves_or_suppress_new_ones() {
+        let mut moves = super::StreamMoves::default();
+        moves.sent_targets.insert(9, 400);
+        moves.pending_release.insert(9);
+        moves.settle_until.insert(9, std::time::Instant::now());
+        moves.restored.insert(9);
+        moves.pending_retarget.insert("lm.strip.3".into(), vec![9, 42]);
+        moves.remove(9);
+        assert_eq!(moves.pending_retarget["lm.strip.3"], [42]);
+        assert!(moves.sent_targets.is_empty() && moves.settle_until.is_empty());
+        assert!(moves.restored.is_empty() && moves.pending_release.is_empty());
+
+        let mut node = super::NodeInfo {
+            id: 9, serial: 500, name: "Web".into(), app: "Browser".into(),
+            description: String::new(), media_class: "Stream/Output/Audio".into(), pcm_device: None,
+        };
+        let mut restore = super::HashMap::new();
+        restore.insert(super::stream_key(&node).unwrap(), "lm.strip.3".to_owned());
+        let mut rules = crate::apps::Rules::new();
+        assert_eq!(moves.transient_target(&node, &rules, &restore).unwrap(), "lm.strip.3");
+        rules.insert("Browser".into(), 2);
+        assert!(moves.transient_target(&node, &rules, &restore).is_none());
+        node.media_class = "Stream/Input/Audio".into();
+        restore.insert(super::stream_key(&node).unwrap(), "lm.bus.b2".to_owned());
+        assert_eq!(moves.transient_target(&node, &rules, &restore).unwrap(), "lm.bus.b2");
+    }
+
+    #[test]
     fn assigning_playback_only_forgets_matching_transient_placements() {
         let matches = |class: &str, app: &str, node: &str| super::playback_of(
             &(format!("Stream/{class}/Audio"), app.into(), node.into()), "Web");
@@ -2399,7 +2458,7 @@ mod tests {
         assert!(!matches("Input", "Web", "Web"));
     }
 
-    /// The engine’s call: device numbers from the names, as without props.
+    /// The engine's call: device numbers from the names, as without props.
     fn resolve(target: &str, sinks: &[&str]) -> Option<String> {
         let sinks: Vec<(&str, Option<u32>)> = sinks.iter().map(|s| (*s, pcm_device_from_name(s))).collect();
         resolve_sink(target, pcm_device_from_name(target), &sinks)

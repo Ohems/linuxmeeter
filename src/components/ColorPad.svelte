@@ -50,17 +50,24 @@
     const r = pad.getBoundingClientRect();
     return [((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1)];
   }
+  /** A finger takes the dot along instead of making it jump, and only from
+   *  close by: elsewhere it is probably scrolling. */
+  const REACH = 44;
+  let grab = [0, 0] as [number, number];
   function onpointerdown(e: PointerEvent) {
     if (e.button !== 0) return;
+    const [nx, ny] = posFromEvent(e);
+    const touch = e.pointerType === "touch";
+    if (touch && Math.hypot(((nx - x) * pad.clientWidth) / 2, ((ny - y) * pad.clientHeight) / 2) > REACH) return;
+    grab = touch ? [x - nx, y - ny] : [0, 0];
     dragging = true;
     pad.setPointerCapture(e.pointerId);
-    const [nx, ny] = posFromEvent(e);
-    setPad(nx, ny);
+    if (!touch) setPad(nx, ny);
   }
   function onpointermove(e: PointerEvent) {
     if (!dragging) return;
     const [nx, ny] = posFromEvent(e);
-    setPad(nx, ny);
+    setPad(nx + grab[0], ny + grab[1]);
   }
   function onpointerup() {
     dragging = false;
@@ -78,6 +85,7 @@
     {onpointerdown}
     {onpointermove}
     {onpointerup}
+    onpointercancel={onpointerup}
     {ondblclick}
     title="Voice color — x: dark/bright · y: soft/present · double-click: neutral"
   >

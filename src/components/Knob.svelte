@@ -2,6 +2,7 @@
   import { PHONE } from "../lib/platform";
   import { ui } from "../lib/state/ui.svelte";
   import { themeOf } from "../lib/themes";
+  import Slider from "./Slider.svelte";
   import { vdrag } from "../lib/utils/vdrag";
 
   interface Props {
@@ -43,7 +44,7 @@
   const A0 = -135;
   const SWEEP = 270;
 
-  /** The value takes the label's place under the mouse; a finger covers it, so phones show both. */
+  /** The value takes the label's place under the mouse. */
   let hovering = $state(false);
   let t = $derived(Math.max(0, Math.min(1, toT(value))));
   let angle = $derived(A0 + SWEEP * t);
@@ -62,6 +63,10 @@
   let valuePath = $derived(t > 0.004 ? arcPath(12, A0, angle) : "");
 </script>
 
+<!-- Turning a knob upwards and scrolling the page are the same swipe, so phones get sliders. -->
+{#if PHONE}
+  <Slider {label} {min} {max} {value} {defaultValue} log={taper === "log"} text={fmt(value)} {onchange} />
+{:else}
 <div
   class="knob"
   class:off={bypassed}
@@ -71,7 +76,7 @@
   aria-valuemin={min}
   aria-valuemax={max}
   aria-valuenow={Math.round(value * 10) / 10}
-  onpointerenter={() => (hovering = !PHONE)}
+  onpointerenter={() => (hovering = true)}
   onpointerleave={() => (hovering = false)}
   onkeydown={(e) => {
     const step = e.shiftKey ? 0.002 : 0.02;
@@ -117,8 +122,8 @@
   {:else}
     <div class="lbl" class:val={hovering}>{hovering ? fmt(value) : label}</div>
   {/if}
-  {#if PHONE}<div class="lbl val">{fmt(value)}</div>{/if}
 </div>
+{/if}
 
 <style>
   .knob {

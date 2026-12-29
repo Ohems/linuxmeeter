@@ -78,6 +78,8 @@ enum ClientCmd {
     AddBus { hardware: bool },
     RemoveBus { bus: BusId },
     Set { setting: Setting },
+    /// Nothing came for a while: is the connection alive? Answered with `Pong`.
+    Ping,
 }
 
 /// An app setting a phone may change.
@@ -123,7 +125,10 @@ enum ServerMsg<'a> {
         settings: UiSettings,
         /// The mDNS name, if it is being answered.
         local_name: Option<String>,
+        /// The page being served ([`page_id`]); an older one reloads itself.
+        page: Option<String>,
     },
+    Pong,
     Meters { frame: &'a MeterFrame },
 }
 
@@ -387,6 +392,22 @@ fn settings_message(inner: &Inner, settings: UiSettings) -> ServerMsg<'static> {
     ServerMsg::Settings {
         settings,
         local_name: inner.local_name.read().expect("lock").clone(),
+        page: inner.host.get().and_then(|h| h.asset("phone.html")).map(|(p, _)| page_id(&p)),
+    }
+}
+
+/// Names a version of the page: its HTML names scripts and styles by content.
+fn page_id(html: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(html)[..6].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The page with its own id in it, to compare with the one served later.
+fn with_id(html: Vec<u8>) -> Vec<u8> {
+    let id = page_id(&html);
+    match String::from_utf8(html) {
+        Ok(s) => s.replacen("data-phone", &format!("data-phone data-page=\"{id}\""), 1).into_bytes(),
+        Err(e) => e.into_bytes(),
     }
 }
 
@@ -628,7 +649,7 @@ async fn page(
             (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        page,
+        with_id(page),
     )
         .into_response()
 }
@@ -743,6 +764,13 @@ async fn client(mut socket: WebSocket, inner: Arc<Inner>, mut kicked: watch::Rec
                 let Some(Ok(msg)) = msg else { break };
                 let Message::Text(text) = msg else { continue };
                 let Ok(cmd) = serde_json::from_str::<ClientCmd>(text.as_str()) else { continue };
+                if matches!(cmd, ClientCmd::Ping) {
+                    let pong = serde_json::to_string(&ServerMsg::Pong).unwrap_or_default();
+                    if socket.send(Message::Text(pong.into())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 handle(&inner, cmd);
             }
             out = rx.recv() => match out {
@@ -908,6 +936,7 @@ fn engine_command(inner: &Inner, cmd: ClientCmd) -> Option<EngineCommand> {
         ClientCmd::RemoveStrip { strip } => EngineCommand::RemoveStrip { strip },
         ClientCmd::AddBus { hardware } => EngineCommand::AddBus { hardware },
         ClientCmd::RemoveBus { bus } => EngineCommand::RemoveBus { bus },
+        ClientCmd::Ping => return None,
         ClientCmd::Set { setting } => {
             if let Some(host) = inner.host.get() {
                 host.set(setting);
@@ -1082,6 +1111,7 @@ mod tests {
             r#"{"cmd":"removeStrip","strip":4}"#,
             r#"{"cmd":"addBus","hardware":false}"#,
             r#"{"cmd":"removeBus","bus":"B3"}"#,
+            r#"{"cmd":"ping"}"#,
         ] {
             parse(json);
         }
@@ -1153,6 +1183,15 @@ mod tests {
         assert_eq!(name.len(), "linuxmeeter-12345678.local".len());
         assert_eq!(name, local_name("00112233445566778899aabbccddeeff"));
         assert_ne!(name, local_name("10112233445566778899aabbccddeeff"));
+    }
+
+    #[test]
+    fn a_page_knows_which_version_it_is() {
+        let html = br#"<html lang="en" data-phone><script src="a.js">"#.to_vec();
+        let served = String::from_utf8(with_id(html.clone())).unwrap();
+        assert!(served.contains(&format!(r#"<html lang="en" data-phone data-page="{}">"#, page_id(&html))), "{served}");
+        assert_ne!(page_id(&html), page_id(br#"<html lang="en" data-phone><script src="b.js">"#));
+        assert_eq!(serde_json::to_string(&ServerMsg::Pong).unwrap(), r#"{"type":"pong"}"#);
     }
 
     struct FakeHost;

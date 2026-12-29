@@ -318,6 +318,13 @@ It is for every phone and tablet, and iOS 12 (Safari 12.1) is the oldest it must
 missing browser features (Pointer Events, ResizeObserver, `replaceAll`, …). In shared
 components avoid what neither covers: `aspect-ratio`, `clamp()`, container queries,
 WebP. Low screens (`tall` in `PhoneStrip`) leave out the VU meter and the spectrum. Slow old devices get 15 fps meters and no RGB glow (`LEGACY`); others lose nothing.
+Ask `viewport` (`state/viewport.svelte.ts`) for the size, never `innerHeight`: iPhones report a stale one.
+`vdrag` gives a finger's gesture to the control only along its axis, across it the page scrolls
+(`utils/pan.ts` does that by hand where `touch-action: pan-*` is missing); so a control in a
+scrolling panel must run sideways, which is why `Knob` is a `Slider` on phones.
+`mixer.undo()` takes back local edits: a new setter in `mixer.svelte.ts` calls `#record` first.
+`remote.rs` writes an id into the served page and sends the current one with the settings; a page
+with another id reloads itself (`newerPage`). A page that hears nothing sends `ping`, then reconnects.
 Test old browsers with WebKitGTK 2.24, current ones with Playwright's Chromium.
 
 ### Updates, clock helper, volume keys, ctl

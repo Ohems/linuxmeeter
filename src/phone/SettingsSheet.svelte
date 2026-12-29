@@ -53,14 +53,15 @@
       </p>
     {:else}
       <p>
-        <b>Keep it at hand:</b> browser menu, then “Add to Home screen”. It stays paired. The button beside the gear hides
-        the address bar.
+        <b>Keep it at hand:</b> browser menu, then “Add to Home screen”. It stays paired. On its side, the
+        button beside the gear hides the address bar.
       </p>
     {/if}
     <p>
       <b>Screen always on:</b>
       {IOS ? "iPhone Settings → Display & Brightness → Auto-Lock → Never." : "set the screen timeout in the phone's display settings."}
     </p>
+    <button class="btn" onclick={() => location.reload()}>Reload this page</button>
     {#if name}
       <button class="btn" onclick={() => openUnder(name!)}>Use the lasting address</button>
       <p>This phone finds the computer by name. Then the page still opens after the router gave the computer another address.</p>
@@ -123,6 +124,9 @@
   }
   p b {
     color: var(--text-1);
+  }
+  .btn + .btn {
+    margin-top: 8px;
   }
   .btn + p {
     margin-top: 6px;

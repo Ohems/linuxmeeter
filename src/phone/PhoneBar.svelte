@@ -9,6 +9,17 @@
   /** Android; an iPhone gets rid of its address bar through the home screen. */
   const canFill = !!document.fullscreenEnabled && !FROM_HOME_SCREEN;
   let filled = $state(false);
+
+  /** What UNDO took back; it may be out of sight. */
+  let undone = $state<string | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function undo() {
+    const label = mixer.undo();
+    if (label === null) return;
+    undone = label;
+    clearTimeout(timer);
+    timer = setTimeout(() => (undone = null), 2000);
+  }
   function fill() {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
@@ -35,9 +46,10 @@
   >
     {mics.length === 0 ? "NO MICS" : muted ? "MICS MUTED" : "MICS LIVE"}
   </button>
+  <button class="toggle" disabled={!mixer.canUndo} aria-label="Undo the last change" onclick={undo}>UNDO</button>
   <button class="toggle" onclick={() => (ui.appsOpen = true)}>APPS</button>
   {#if canFill}
-    <button class="toggle icon" aria-label={filled ? "Leave full screen" : "Full screen"} onclick={fill}>
+    <button class="toggle icon fill" aria-label={filled ? "Leave full screen" : "Full screen"} onclick={fill}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
         <path d={filled ? "M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" : "M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"} />
       </svg>
@@ -50,6 +62,7 @@
     </svg>
   </button>
 </header>
+{#if undone}<div class="undone" role="status">Undone: {undone}</div>{/if}
 
 <style>
   .topbar {
@@ -87,6 +100,38 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+  .toggle:disabled {
+    opacity: 0.4;
+  }
+  /* An upright phone has no room for it, and little use. */
+  @media (max-width: 430px) {
+    .fill {
+      display: none;
+    }
+    .chip,
+    .toggle {
+      margin: 0 2px;
+      padding: 0 8px;
+    }
+    .icon {
+      padding: 0;
+    }
+  }
+  .undone {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    z-index: 60;
+    max-width: 90%;
+    padding: 9px 14px;
+    transform: translateX(-50%);
+    font-size: 13px;
+    color: var(--text-1);
+    background: var(--bg-3);
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    pointer-events: none;
   }
   .topbar .mics.muted {
     background: var(--mute);

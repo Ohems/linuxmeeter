@@ -77,7 +77,7 @@
     height: 100%;
     min-height: var(--fader-h);
     cursor: ns-resize;
-    touch-action: none;
+    touch-action: pan-x;
   }
   .track {
     position: absolute;

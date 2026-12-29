@@ -153,16 +153,8 @@ html[data-phone] .panel .vals {
   white-space: normal;
   text-align: center;
 }
-html[data-phone] .panel .knob {
-  width: 56px;
-  margin: 0 auto;
-}
-html[data-phone] .panel .knob svg {
-  width: 44px;
-  height: 44px;
-}
-html[data-phone] .panel .lbl {
-  font-size: 11px;
+html[data-phone] .panel .knobs {
+  display: block;
 }
 html[data-phone] .panel .grval,
 html[data-phone] .panel .gatestate,

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { MAX_EQ_BANDS, type BusState, type EqBand, type EqBandKind, type EqParams, type StripState } from "../lib/types";
-  import { innerHeight, innerWidth } from "svelte/reactivity/window";
+  import { viewport } from "../lib/state/viewport.svelte";
   import { PHONE } from "../lib/platform";
   import Slider from "./Slider.svelte";
   import { mixer } from "../lib/state/mixer.svelte";
@@ -22,8 +22,8 @@
   }
 
   /** Fixed in the window; as large as the screen allows on a phone. */
-  let W = $derived(PHONE ? Math.min(620, (innerWidth.current ?? 375) - 24) : 456);
-  let H = $derived(PHONE ? Math.max(150, Math.min(240, (innerHeight.current ?? 600) - 190)) : 180);
+  let W = $derived(PHONE ? Math.min(620, viewport.width - 24) : 456);
+  let H = $derived(PHONE ? Math.max(150, Math.min(240, viewport.height - 190)) : 180);
   const DB_RANGE = 18; // ±18 dB display
 
   let canvas: HTMLCanvasElement;

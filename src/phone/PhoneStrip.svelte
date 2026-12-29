@@ -1,9 +1,9 @@
 <script lang="ts">
   /** One channel: what is needed all the time. Everything else is in its sheet
    *  (tap the name); an upright phone has room for the routes as well. */
-  import { innerHeight } from "svelte/reactivity/window";
   import type { BusState, MeterKey, StripState } from "../lib/types";
   import type { Target } from "../lib/ipc";
+  import { viewport } from "../lib/state/viewport.svelte";
   import { mixer } from "../lib/state/mixer.svelte";
   import Meter from "../components/Meter.svelte";
   import StripDisplay from "../components/StripDisplay.svelte";
@@ -29,7 +29,7 @@
   const target: Target = strip ? { strip: strip.id } : { bus: bus!.id };
   /** Low screens (a phone on its side) leave out what would shrink the fader:
    *  the theme's VU meter or spectrum. The level meter shows the same signal. */
-  let tall = $derived((innerHeight.current ?? 0) >= 520);
+  let tall = $derived(viewport.tall);
   let processed = $derived(strip ? strip.eq.enabled || strip.gate.enabled || strip.comp.enabled : bus!.eq.enabled);
 
   /** Set a long name smaller, down to 70 %, before it is cut off. */

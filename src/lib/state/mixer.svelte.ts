@@ -12,6 +12,17 @@ import { ingestFrame, setWindowVisible } from "./meters";
 type HeldField = "gainDb" | "gate" | "comp" | "eq" | "limiter";
 const HOLD_MS = 700;
 
+/** Changes of one control this close together are one step back. */
+const MERGE_MS = 1000;
+const MAX_STEPS = 50;
+interface Step {
+  /** The control; null: every change is a step of its own (switches). */
+  key: string | null;
+  label: string;
+  at: number;
+  back: () => void;
+}
+
 class MixerStore {
   apps = $state<AppRoute[]>([]);
   strips = $state<StripState[]>([]);
@@ -34,6 +45,46 @@ class MixerStore {
   #edited = new Map<string, number>();
   /** Targets with an active drag: incoming backend echoes are ignored for these. */
   #dragging = new Set<string>();
+
+  /** What was changed here, newest last, for `undo`. */
+  #steps: Step[] = [];
+  #undoing = false;
+  canUndo = $state(false);
+
+  /** Remember how to take back a change that is about to be made. */
+  #record(target: Target | null, what: string, back: () => void, control = false): void {
+    if (this.#undoing) return;
+    const channel = target && this.#find(target);
+    const key = control && target ? `${targetKey(target)}:${what}` : null;
+    const last = this.#steps[this.#steps.length - 1];
+    const now = Date.now();
+    if (key && last?.key === key && (now - last.at < MERGE_MS || this.#dragging.has(targetKey(target!)))) {
+      last.at = now;
+      return;
+    }
+    this.#steps.push({ key, label: channel ? `${channel.label}: ${what}` : what, at: now, back });
+    if (this.#steps.length > MAX_STEPS) this.#steps.shift();
+    this.canUndo = true;
+  }
+
+  /** Take back the last change made here. Returns what it was. */
+  undo(): string | null {
+    const step = this.#steps.pop();
+    this.canUndo = this.#steps.length > 0;
+    if (!step) return null;
+    this.#undoing = true;
+    try {
+      step.back();
+    } finally {
+      this.#undoing = false;
+    }
+    return step.label;
+  }
+
+  #forgetSteps(): void {
+    this.#steps = [];
+    this.canUndo = false;
+  }
 
   async init(): Promise<void> {
     ipc.onMeters((frame) =>
@@ -61,6 +112,8 @@ class MixerStore {
     // Another profile's values are never "ours", however recent the edit.
     if (guardEdits && s.profileName === this.profileName) this.#keepEdits(s);
     else this.#edited.clear();
+    // The steps belong to the profile they were made in.
+    if (s.profileName !== this.profileName) this.#forgetSteps();
     this.strips = s.strips;
     this.buses = s.buses;
     // Rust sends CH_NULL (u32::MAX) for an unlinked side; TS uses null.
@@ -99,11 +152,15 @@ class MixerStore {
   }
 
   setMicsMute(mute: boolean): void {
+    const was = this.strips.filter((s) => s.kind === "hardware").map((s) => [s.id, s.mute] as const);
+    this.#record(null, "microphones mute", () => was.forEach(([strip, m]) => this.setMute({ strip }, m)));
     for (const s of this.strips) if (s.kind === "hardware") s.mute = mute;
     void ipc.setMicsMute(mute);
   }
 
   setVolumeDevice(node: string | null): void {
+    const was = this.volumeDevice;
+    this.#record(null, "volume keys", () => this.setVolumeDevice(was));
     this.volumeDevice = node;
     void ipc.setVolumeDevice(node);
   }
@@ -131,7 +188,11 @@ class MixerStore {
 
   setGain(target: Target, db: number): void {
     const o = this.#find(target);
-    if (o) o.gainDb = db;
+    if (o) {
+      const was = o.gainDb;
+      this.#record(target, "volume", () => this.setGain(target, was), true);
+      o.gainDb = db;
+    }
     this.#touch(target, "gainDb");
     this.#pendingGain.set(targetKey(target), { target, db });
     if (!this.#flushScheduled) {
@@ -148,53 +209,85 @@ class MixerStore {
 
   setMute(target: Target, mute: boolean): void {
     const o = this.#find(target);
-    if (o) o.mute = mute;
+    if (o) {
+      const was = o.mute;
+      this.#record(target, "mute", () => this.setMute(target, was));
+      o.mute = mute;
+    }
     void ipc.setMute(target, mute);
   }
 
   setSolo(stripId: number, solo: boolean): void {
     const s = this.strip(stripId);
-    if (s) s.solo = solo;
+    if (s) {
+      const was = s.solo;
+      this.#record({ strip: stripId }, "solo", () => this.setSolo(stripId, was));
+      s.solo = solo;
+    }
     void ipc.setSolo(stripId, solo);
   }
 
   setRoute(stripId: number, bus: BusId, on: boolean): void {
     const s = this.strip(stripId);
-    if (s) s.routes[bus] = on;
+    if (s) {
+      const was = !!s.routes[bus];
+      this.#record({ strip: stripId }, `route to ${bus}`, () => this.setRoute(stripId, bus, was));
+      s.routes[bus] = on;
+    }
     void ipc.setRoute(stripId, bus, on);
   }
 
   setGateParams(stripId: number, params: GateParams): void {
     const s = this.strip(stripId);
-    if (s) s.gate = params;
+    if (s) {
+      const was = $state.snapshot(s.gate);
+      this.#record({ strip: stripId }, "gate", () => this.setGateParams(stripId, was), true);
+      s.gate = params;
+    }
     this.#touch({ strip: stripId }, "gate");
     void ipc.setGateParams(stripId, params);
   }
 
   setCompParams(stripId: number, params: CompParams): void {
     const s = this.strip(stripId);
-    if (s) s.comp = params;
+    if (s) {
+      const was = $state.snapshot(s.comp);
+      this.#record({ strip: stripId }, "compressor", () => this.setCompParams(stripId, was), true);
+      s.comp = params;
+    }
     this.#touch({ strip: stripId }, "comp");
     void ipc.setCompParams(stripId, params);
   }
 
   setEqParams(stripId: number, params: EqParams): void {
     const s = this.strip(stripId);
-    if (s) s.eq = params;
+    if (s) {
+      const was = $state.snapshot(s.eq);
+      this.#record({ strip: stripId }, "EQ", () => this.setEqParams(stripId, was), true);
+      s.eq = params;
+    }
     this.#touch({ strip: stripId }, "eq");
     void ipc.setEqParams(stripId, params);
   }
 
   setBusEqParams(bus: BusId, params: EqParams): void {
     const b = this.bus(bus);
-    if (b) b.eq = params;
+    if (b) {
+      const was = $state.snapshot(b.eq);
+      this.#record({ bus }, "EQ", () => this.setBusEqParams(bus, was), true);
+      b.eq = params;
+    }
     this.#touch({ bus }, "eq");
     void ipc.setBusEqParams(bus, params);
   }
 
   setLimiterParams(bus: BusId, params: LimiterParams): void {
     const b = this.bus(bus);
-    if (b) b.limiter = params;
+    if (b) {
+      const was = $state.snapshot(b.limiter);
+      this.#record({ bus }, "limiter", () => this.setLimiterParams(bus, was), true);
+      b.limiter = params;
+    }
     this.#touch({ bus }, "limiter");
     void ipc.setLimiterParams(bus, params);
   }
@@ -202,6 +295,8 @@ class MixerStore {
   setStripDevice(stripId: number, hwKey: string, channels?: ChannelPair): void {
     const s = this.strip(stripId);
     if (s) {
+      const [key, ch] = [s.hwKey, $state.snapshot(s.channels) ?? null];
+      if (key) this.#record({ strip: stripId }, "input device", () => this.setStripDevice(stripId, key, ch));
       s.hwKey = hwKey;
       if (channels !== undefined) s.channels = channels;
     }
@@ -211,6 +306,8 @@ class MixerStore {
   setBusTarget(bus: BusId, hwKey: string, channels?: ChannelPair): void {
     const b = this.bus(bus);
     if (b) {
+      const [key, ch] = [b.targetHwKey, $state.snapshot(b.channels) ?? null];
+      if (key) this.#record({ bus }, "output device", () => this.setBusTarget(bus, key, ch));
       b.targetHwKey = hwKey;
       if (channels !== undefined) b.channels = channels;
     }
@@ -221,6 +318,8 @@ class MixerStore {
     const clean = label.trim();
     const o = this.#find(target);
     if (!o || !clean || clean === o.label) return;
+    const was = o.label;
+    this.#record(target, "name", () => this.rename(target, was));
     o.label = clean;
     void ipc.rename(target, clean);
   }
@@ -261,10 +360,14 @@ class MixerStore {
   }
 
   setAppStrip(name: string, strip: number | null): void {
+    const was = this.apps.find((a) => a.name === name)?.strip ?? null;
+    this.#record(null, `${name}: app routing`, () => this.setAppStrip(name, was));
     void ipc.setAppStrip(name, strip, this.profileName);
   }
 
   setDefaultOutput(on: boolean): void {
+    const was = this.takeDefaultOutput;
+    this.#record(null, "DEFAULT OUT", () => this.setDefaultOutput(was));
     this.takeDefaultOutput = on;
     void ipc.setDefaultOutput(on);
   }

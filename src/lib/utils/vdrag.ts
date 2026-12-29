@@ -1,11 +1,18 @@
+import { NATIVE_PAN, pan, stopPan, type Axis } from "./pan";
+
 /** The universal continuous-control grammar (Svelte action):
- * vertical drag / Shift = 10× fine / Esc = cancel / double-click = reset /
+ * drag / Shift = 10× fine / Esc = cancel / double-click = reset /
  * wheel steps (Shift = fine). Values are normalized 0..1; components map to
  * their own ranges.
+ *
+ * A finger has to move along the control first: across it, the gesture
+ * scrolls the page and the value stays.
  */
 export interface VDragOptions {
   get(): number;
   set(v: number): void;
+  /** Direction of the control: up (default) or to the right is more. */
+  axis?: Axis;
   /** Pixels of travel covering the full 0..1 range (read live per event). */
   pixels: () => number;
   /** Normalized value applied on double-click. */
@@ -19,47 +26,88 @@ export interface VDragOptions {
 }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+/** How far a finger goes before its direction counts. */
+const SLOP = 8;
+
+/** What a finger that moved this far along / across a control wants. */
+export function intent(along: number, across: number): "wait" | "drag" | "scroll" {
+  if (Math.hypot(along, across) < SLOP) return "wait";
+  return Math.abs(along) > 1.3 * Math.abs(across) ? "drag" : "scroll";
+}
 
 export function vdrag(el: HTMLElement, opts: VDragOptions): { destroy(): void } {
-  let dragging = false;
+  const axis = opts.axis ?? "y";
+  /** Travel towards "more". */
+  const along = (e: PointerEvent) => (axis === "y" ? -e.clientY : e.clientX);
+  const across = (e: PointerEvent) => (axis === "y" ? e.clientX : e.clientY);
+
+  let mode: "idle" | "wait" | "drag" | "scroll" = "idle";
   let startVal = 0;
   let val = 0;
-  let lastY = 0;
+  let from = { along: 0, across: 0 };
+  let last = { along: 0, across: 0 };
+  let scroll: ReturnType<typeof pan> | null = null;
 
-  const down = (e: PointerEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    el.setPointerCapture(e.pointerId);
-    dragging = true;
+  const begin = () => {
+    mode = "drag";
     startVal = val = opts.get();
-    lastY = e.clientY;
-    // A finger lands anywhere, often while scrolling: only a mouse jumps.
-    if (opts.jump && e.pointerType !== "touch") {
-      val = clamp01(opts.jump(e, el));
-      opts.set(val);
-    }
     el.classList.add("dragging");
     opts.onStart?.();
   };
 
+  const down = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    stopPan();
+    el.setPointerCapture(e.pointerId);
+    from = last = { along: along(e), across: across(e) };
+    if (e.pointerType === "touch") {
+      mode = "wait";
+      return;
+    }
+    begin();
+    if (opts.jump) {
+      val = clamp01(opts.jump(e, el));
+      opts.set(val);
+    }
+  };
+
   const move = (e: PointerEvent) => {
-    if (!dragging) return;
-    const fine = e.shiftKey ? 0.1 : 1;
-    val = clamp01(val + ((lastY - e.clientY) / opts.pixels()) * fine);
-    lastY = e.clientY;
-    opts.set(val);
+    if (mode === "idle") return;
+    const now = { along: along(e), across: across(e) };
+    if (mode === "wait") {
+      const want = intent(now.along - from.along, now.across - from.across);
+      if (want === "wait") return;
+      if (want === "drag") begin();
+      else {
+        mode = "scroll";
+        if (!NATIVE_PAN) scroll = pan(el, axis === "y" ? "x" : "y");
+      }
+      last = now;
+      return;
+    }
+    if (mode === "scroll") scroll?.move(now.across - last.across);
+    else {
+      const fine = e.shiftKey ? 0.1 : 1;
+      val = clamp01(val + ((now.along - last.along) / opts.pixels()) * fine);
+      opts.set(val);
+    }
+    last = now;
   };
 
   const up = () => {
-    if (!dragging) return;
-    dragging = false;
+    const was = mode;
+    mode = "idle";
+    if (was === "scroll") scroll?.end();
+    scroll = null;
+    if (was !== "drag") return;
     el.classList.remove("dragging");
     opts.onEnd?.();
   };
 
   const key = (e: KeyboardEvent) => {
-    if (dragging && e.key === "Escape") {
-      dragging = false;
+    if (mode === "drag" && e.key === "Escape") {
+      mode = "idle";
       el.classList.remove("dragging");
       opts.set(startVal);
       opts.onEnd?.();

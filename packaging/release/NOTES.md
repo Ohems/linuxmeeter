@@ -1,5 +1,12 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.19
+
+- **Undo on the phone.** UNDO takes back the changes made on this phone one by one (up to 50): faders, mutes, solo, routing, EQ, dynamics, devices, names. A whole drag is one step. Switching the profile starts over.
+- **Scrolling on the phone no longer moves a control.** A finger has to move along a fader or slider first; across it, the page scrolls. The dynamics have sliders instead of knobs there, and the voice colour only moves when you take its dot.
+- **The long faders on an iPhone in landscape also appear when the page is opened that way**, not only after turning the phone.
+- **The phone page keeps itself up to date.** After an update of linuxmeeter it loads the new version by itself, and it notices a dead connection within seconds. Pages from 0.6.18 or older have to be closed and opened once more.
+
 ## New in 0.6.18
 
 - **Phone on its side: longer faders and level meters.** The VU meters of Console 78 and the spectrum of Silver 82 are left out there, because they took the height the faders need. Upright, and on taller screens, they stay.

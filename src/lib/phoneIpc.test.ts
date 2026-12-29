@@ -4,7 +4,7 @@ import type { Ipc } from "./ipc";
 
 // The simulated backend, imported along the way, reads the address at once.
 vi.hoisted(() => Object.assign(globalThis, { window: globalThis, location: { search: "", host: "" } }));
-const { coalescer, phoneIpc } = await import("./phoneIpc");
+const { coalescer, newerPage, phoneIpc } = await import("./phoneIpc");
 
 describe("coalescer", () => {
   beforeEach(() => void vi.useFakeTimers());
@@ -51,7 +51,7 @@ describe("phoneIpc", () => {
   beforeEach(() => {
     vi.stubGlobal("WebSocket", FakeSocket);
     vi.stubGlobal("location", { host: "pc.local:8723", search: "?k=a%26b" });
-    vi.stubGlobal("document", { hidden: false, addEventListener: () => {} });
+    vi.stubGlobal("document", { hidden: false, addEventListener: () => {}, documentElement: { dataset: {} } });
     ipc = phoneIpc();
   });
   afterEach(() => void vi.unstubAllGlobals());
@@ -82,6 +82,18 @@ describe("phoneIpc", () => {
     const got = ipc.getState();
     FakeSocket.last.onmessage?.({ data: JSON.stringify({ type: "state", state }) });
     await expect(got).resolves.toEqual(state);
+  });
+});
+
+describe("a new version of the page", () => {
+  it("is loaded once, with the key", () => {
+    expect(newerPage("old", "new", "?k=a%26b")).toBe("/?k=a%26b&v=new");
+    expect(newerPage("old", "new", "?k=x&v=older")).toBe("/?k=x&v=new");
+    expect(newerPage("old", "new", "?k=x&v=new")).toBeNull();
+  });
+  it("is not looked for without reason", () => {
+    expect(newerPage("same", "same", "?k=x")).toBeNull();
+    expect(newerPage(undefined, "new", "?k=x")).toBeNull();
   });
 });
 

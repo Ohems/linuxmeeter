@@ -51,8 +51,24 @@ export function coalescer(send: (cmd: object) => void, everyMs = EVERY_MS): (key
 
 type Message =
   | { type: "state"; state: AppState }
-  | { type: "settings"; settings: UiSettings; localName: string | null }
+  | { type: "settings"; settings: UiSettings; localName: string | null; page?: string }
+  | { type: "pong" }
   | { type: "meters"; frame: MeterFrame };
+
+/** The computer serves another version of this page than the one that is open:
+ *  where to load it from, or null if this is it. The address then says which
+ *  one it should be, so a phone that gets the old one again does not loop. */
+export function newerPage(mine: string | undefined, served: string | undefined, search: string): string | null {
+  if (!mine || !served || mine === served) return null;
+  const query = new URLSearchParams(search);
+  if (query.get("v") === served) return null;
+  return `/?k=${encodeURIComponent(query.get("k") ?? "")}&v=${served}`;
+}
+
+/** Silent this long: ask for a sign of life. Meters normally come all the time. */
+const ASK_MS = 2500;
+/** Silent this long: the connection is dead, whatever the browser says. */
+const DEAD_MS = 7000;
 
 export function phoneIpc(): Ipc {
   const states = new Set<(s: AppState) => void>();
@@ -63,6 +79,7 @@ export function phoneIpc(): Ipc {
 
   let ws: WebSocket | null = null;
   let retry = 500;
+  let heard = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const send = (cmd: object): Promise<void> => {
@@ -76,11 +93,15 @@ export function phoneIpc(): Ipc {
   };
 
   function receive(msg: Message): void {
+    heard = Date.now();
+    if (msg.type === "pong") return;
     if (msg.type === "meters") meters.forEach((cb) => cb(msg.frame));
     else if (msg.type === "state") {
       lastState = msg.state;
       states.forEach((cb) => cb(msg.state));
     } else {
+      const newer = newerPage(document.documentElement.dataset.page, msg.page, location.search);
+      if (newer) return location.replace(newer);
       lastSettings = msg.settings;
       setLink({ localName: msg.localName });
       settings.forEach((cb) => cb(msg.settings));
@@ -106,6 +127,7 @@ export function phoneIpc(): Ipc {
     mine.onopen = () => {
       clearTimeout(giveUp);
       retry = 500;
+      heard = Date.now();
       setLink({ state: "open" });
     };
     mine.onmessage = (ev) => receive(JSON.parse(ev.data));
@@ -121,6 +143,14 @@ export function phoneIpc(): Ipc {
   }
   connect();
 
+  function restart(): void {
+    retry = 500;
+    const old = ws;
+    ws = null;
+    old?.close();
+    connect();
+  }
+
   // Phones cut the connection of a page in the background, sometimes without
   // telling it: start over when it comes back.
   let hiddenAt = 0;
@@ -129,14 +159,17 @@ export function phoneIpc(): Ipc {
       hiddenAt = Date.now();
       return;
     }
-    retry = 500;
-    if (ws && Date.now() - hiddenAt > 10_000) {
-      const old = ws;
-      ws = null;
-      old.close();
-    }
-    connect();
+    if (Date.now() - hiddenAt > 10_000) restart();
+    else connect();
   });
+  // An iPhone's home screen page is not told about either; it just stands
+  // still and later goes on with a connection that is gone.
+  setInterval(() => {
+    if (ws?.readyState !== WebSocket.OPEN) return;
+    const silent = Date.now() - heard;
+    if (silent > DEAD_MS) restart();
+    else if (silent > ASK_MS) void send({ cmd: "ping" });
+  }, 1000);
 
   const desktopOnly = () => Promise.reject(new Error("only on the computer"));
   const never = () => () => {};

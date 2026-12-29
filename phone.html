@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en" data-phone>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#121317" />
+    <!-- From the home screen: no address bar (iPhone; Android asks for HTTPS). -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="linuxmeeter" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="icon" href="/icon.png" />
+    <title>linuxmeeter</title>
+    <style>
+      html { background: #0a0b0d; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/phone/main.ts"></script>
+  </body>
+</html>

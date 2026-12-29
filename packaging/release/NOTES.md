@@ -1,5 +1,14 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.17
+
+- **The phone remote is now the whole mixer.** Besides faders and mutes, the phone has solo, routing, EQ (also the output EQ), gate, compressor, limiter, voice colour, devices, names, app routing, profiles, adding and removing channels, and the settings. It works upright and on its side.
+- **The phone shows the theme of the window**, and you can change it from either side.
+- **Pair once.** Scan the QR code, then add the page to the home screen: it opens from there without an address bar and stays paired. iPhones find the computer by name, so this also holds when the router gives it a new address. Other phones can try the same under Settings → "Use the lasting address". NEW CODE disconnects all phones, as before.
+- Runs in current phone browsers, and back to iOS 12, so an old phone can serve as a second screen.
+- Moves on the phone show in the window at once, also EQ and dynamics, and the other way round.
+- The phone now also receives the names of your programs, for app routing. As before, the connection is limited to your own network and needs the key, but it is not encrypted. Updates, backups, global shortcuts and the clock helper stay on the computer.
+
 ## New in 0.6.16
 
 - **Programs remember their strip** (contributed by josh-hemphill, with app-panel work by malnon-labs and restart cases from bogorad). The new **APPS** button lists every program that is playing. Pick a virtual strip for it, and it goes there every time: after closing it, after restarting Linuxmeeter, and after PipeWire or WirePlumber restarts, no matter how much later it comes back. Programs with the same name (two profiles of one browser) share an assignment, and recording programs are not covered.

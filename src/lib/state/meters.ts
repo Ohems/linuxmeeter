@@ -51,7 +51,11 @@ const EPSILON_DB = 0.1;
  *  information and costs a Skia pass per canvas per frame. Matching the
  *  backend rate measured ~2x cheaper than 60 fps with signal on every strip. */
 const MAX_FPS = 30;
-const MIN_FRAME_MS = 1000 / MAX_FPS - 1;
+let minFrameMs = 1000 / MAX_FPS - 1;
+/** Old phones: fewer repaints, same picture. */
+export function setMaxFps(fps: number): void {
+  minFrameMs = 1000 / Math.min(MAX_FPS, fps) - 1;
+}
 
 function newMeterState(): MeterState {
   return {
@@ -329,7 +333,7 @@ function tick(now: number): void {
   }
   // Cap the rate without consuming the elapsed time, so the next accepted
   // frame still advances the ballistics by the full interval.
-  if (now - lastTime < MIN_FRAME_MS) {
+  if (now - lastTime < minFrameMs) {
     requestAnimationFrame(tick);
     return;
   }

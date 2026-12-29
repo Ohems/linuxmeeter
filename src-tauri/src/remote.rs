@@ -1,7 +1,13 @@
 //! Phone remote: a small web server on the local network. The phone opens
-//! the page from a QR code in Settings; a WebSocket then carries the mixer
-//! state and ~10 meter frames per second out, and fader / mute / profile
-//! commands in.
+//! the page (`phone.html` of the frontend build) from a QR code in Settings; a
+//! WebSocket then carries the mixer state, the app settings the page shows
+//! and ~15 meter frames per second out, and commands in ([`ClientCmd`]: what a
+//! phone may do — updates, backups, clock fixes, shortcuts and the remote
+//! itself stay on the computer).
+//!
+//! While it runs, the computer also answers to a name of its own over mDNS
+//! (`local_name`), so a phone that knows such names (every iPhone) keeps
+//! finding it when the router hands out another address.
 //!
 //! Off by default. Every request needs the random key from the QR code, and
 //! only addresses from the local network (or loopback) are served, even if
@@ -14,63 +20,111 @@
 //! without certificate warnings; the key is replaced from Settings.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 use axum::extract::connect_info::Connected;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::IncomingStream;
 use axum::Router;
-use lm_protocol::{AppState, EngineCommand, MeterFrame, Target};
+use lm_protocol::{
+    AppState, BusId, CompParams, EngineCommand, EqBand, EqParams, GateParams, LimiterParams,
+    MeterFrame, StripId, StripKind, Target,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
-const PAGE: &str = include_str!("remote.html");
 pub const DEFAULT_PORT: u16 = 8723;
+const ICON: &[u8] = include_bytes!("../icons/icon.png");
 /// Phones at once; more get 503.
 const MAX_CLIENTS: usize = 8;
 /// The page only sends small JSON commands.
 const MAX_MESSAGE: usize = 4096;
 
-/// Commands from the phone.
+const SERVICE: &str = "_linuxmeeter._tcp.local.";
+/// Commands that emit no state are followed by one after this long.
+const REFRESH: Duration = Duration::from_millis(120);
+
+/// Commands from the phone (`src/lib/phoneIpc.ts`).
 #[derive(Debug, Deserialize)]
-#[serde(tag = "cmd", rename_all = "camelCase")]
+#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum ClientCmd {
-    Gain {
-        target: Target,
-        db: f32,
-        /// Last value of a drag: the desktop window catches up now.
-        #[serde(default)]
-        done: bool,
-    },
-    Mute {
-        target: Target,
-        mute: bool,
-    },
-    Mics {
-        mute: bool,
-    },
-    Profile {
-        name: String,
-    },
+    Gain { target: Target, db: f32 },
+    Mute { target: Target, mute: bool },
+    Mics { mute: bool },
+    Solo { strip: StripId, solo: bool },
+    Route { strip: StripId, bus: BusId, on: bool },
+    Gate { strip: StripId, params: GateParams },
+    Comp { strip: StripId, params: CompParams },
+    Eq { strip: StripId, params: EqParams },
+    Limiter { bus: BusId, params: LimiterParams },
+    BusEq { bus: BusId, params: EqParams },
+    StripDevice { strip: StripId, hw_key: String, channels: Option<[u32; 2]> },
+    BusTarget { bus: BusId, hw_key: String, channels: Option<[u32; 2]> },
+    AppStrip { app: String, strip: Option<StripId>, profile: String },
+    DefaultOutput { on: bool },
+    VolumeDevice { node: Option<String> },
+    Rename { target: Target, label: String },
+    Profile { name: String },
+    SaveProfile { name: String },
+    DeleteProfile { name: String },
+    AddStrip { kind: StripKind },
+    RemoveStrip { strip: StripId },
+    AddBus { hardware: bool },
+    RemoveBus { bus: BusId },
+    Set { setting: Setting },
+}
+
+/// An app setting a phone may change.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Setting {
+    Theme(String),
+    Notifications(bool),
+    MicTone(bool),
+    SharedAppRules(bool),
+    ChannelSelectors(bool),
+    Autostart(bool),
+}
+
+/// The app settings the window and the phone page show (`UiSettings` in
+/// `src/lib/ipc.ts`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSettings {
+    pub theme: String,
+    pub notifications: bool,
+    pub mic_tone: bool,
+    pub shared_app_rules: bool,
+    pub channel_selectors: bool,
+    pub autostart: bool,
+    pub version: String,
+}
+
+/// What the server needs from the app around it.
+pub trait Host: Send + Sync {
+    /// A file of the frontend build, with its content type.
+    fn asset(&self, path: &str) -> Option<(Vec<u8>, String)>;
+    fn settings(&self) -> UiSettings;
+    /// Apply and store a setting, and tell the window and the phones.
+    fn set(&self, setting: Setting);
 }
 
 #[derive(Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum ServerMsg<'a> {
-    State {
-        state: &'a AppState,
+    State { state: &'a AppState },
+    Settings {
+        settings: UiSettings,
+        /// The mDNS name, if it is being answered.
+        local_name: Option<String>,
     },
-    /// Peak dBFS per strip / bus, in `state` order.
-    Meters {
-        strips: Vec<f32>,
-        buses: Vec<f32>,
-    },
+    Meters { frame: &'a MeterFrame },
 }
 
 struct Inner {
@@ -80,6 +134,10 @@ struct Inner {
     tx: broadcast::Sender<Arc<str>>,
     clients: AtomicUsize,
     on_clients: Box<dyn Fn(usize) + Send + Sync>,
+    host: OnceLock<Box<dyn Host>>,
+    local_name: RwLock<Option<String>>,
+    /// A state for the phones is already on its way (see `refresh_soon`).
+    refreshing: AtomicBool,
     /// Counts up to drop every connected phone (remote off, new key).
     kick: watch::Sender<u64>,
 }
@@ -89,6 +147,8 @@ struct Inner {
 struct Server {
     port: u16,
     stop: watch::Sender<bool>,
+    /// Answers to the local name; None if mDNS is not possible here.
+    mdns: Option<mdns_sd::ServiceDaemon>,
 }
 
 pub struct Remote {
@@ -125,11 +185,19 @@ impl Remote {
                 tx,
                 clients: AtomicUsize::new(0),
                 on_clients: Box::new(on_clients),
+                host: OnceLock::new(),
+                local_name: RwLock::new(None),
+                refreshing: AtomicBool::new(false),
                 kick,
             }),
             running: Mutex::new(None),
             meter_tick: AtomicUsize::new(0),
         })
+    }
+
+    /// The app is up: from here on the page can be served.
+    pub fn set_host(&self, host: Box<dyn Host>) {
+        let _ = self.inner.host.set(host);
     }
 
     pub fn clients(&self) -> usize {
@@ -151,6 +219,10 @@ impl Remote {
         if self.running.lock().expect("lock").as_ref().is_some_and(|s| s.port == port) {
             if changed {
                 self.kick();
+                if let Some(s) = self.running.lock().expect("lock").as_mut() {
+                    withdraw(s.mdns.take());
+                    s.mdns = self.announce(port, token);
+                }
             }
             return Ok(());
         }
@@ -169,6 +241,9 @@ impl Remote {
             };
             let app = Router::new()
                 .route("/", get(page))
+                .route("/assets/{*path}", get(asset))
+                .route("/manifest.webmanifest", get(manifest))
+                .route("/icon.png", get(icon))
                 .route("/ws", get(ws))
                 .with_state(inner);
             let served = axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
@@ -180,7 +255,11 @@ impl Remote {
                 tracing::error!("remote server stopped: {e}");
             }
         });
-        *self.running.lock().expect("lock") = Some(Server { port, stop: stop_tx });
+        *self.running.lock().expect("lock") = Some(Server {
+            port,
+            stop: stop_tx,
+            mdns: self.announce(port, token),
+        });
         tracing::info!("phone remote listening on port {port}");
         Ok(())
     }
@@ -189,9 +268,19 @@ impl Remote {
     pub fn stop(&self) {
         if let Some(server) = self.running.lock().expect("lock").take() {
             server.stop.send_replace(true);
+            withdraw(server.mdns);
             self.kick();
             tracing::info!("phone remote stopped");
         }
+    }
+
+    fn announce(&self, port: u16, token: &str) -> Option<mdns_sd::ServiceDaemon> {
+        let name = local_name(token);
+        let daemon = answer(&name, port)
+            .inspect_err(|e| tracing::warn!("phone remote: no local name: {e}"))
+            .ok();
+        *self.inner.local_name.write().expect("lock") = daemon.is_some().then_some(name);
+        daemon
     }
 
     /// Drop every connected phone.
@@ -200,31 +289,53 @@ impl Remote {
     }
 
     pub fn publish_state(&self, state: &AppState) {
-        if self.clients() == 0 {
-            return;
-        }
-        if let Some(text) = phone_snapshot(state.clone()) {
-            let _ = self.inner.tx.send(text.into());
-        }
+        self.publish(&ServerMsg::State { state });
     }
 
-    /// Every third engine frame (~10/s) goes to the phones.
+    /// An app setting changed, here or on a phone.
+    pub fn publish_settings(&self, settings: UiSettings) {
+        self.publish(&settings_message(&self.inner, settings));
+    }
+
+    /// Every second engine frame (~15/s) goes to the phones.
     pub fn publish_meters(&self, frame: &MeterFrame) {
         if self.clients() == 0
             || !self
                 .meter_tick
                 .fetch_add(1, Ordering::Relaxed)
-                .is_multiple_of(3)
+                .is_multiple_of(2)
         {
             return;
         }
-        let peak = |v: &[f32; 4]| v[0].max(v[1]);
-        let msg = ServerMsg::Meters {
-            strips: frame.strips.iter().map(peak).collect(),
-            buses: frame.buses.iter().map(peak).collect(),
-        };
-        if let Ok(text) = serde_json::to_string(&msg) {
+        // f32 prints up to nine digits; a meter needs one after the point.
+        let round = |v: &[[f32; 4]]| v.iter().map(|m| m.map(round1)).collect();
+        self.publish(&ServerMsg::Meters {
+            frame: &MeterFrame {
+                seq: frame.seq,
+                strips: round(&frame.strips),
+                buses: round(&frame.buses),
+                strips_pre: round(&frame.strips_pre),
+                buses_pre: round(&frame.buses_pre),
+                strip_bands: frame.strip_bands.clone(),
+                bus_bands: frame.bus_bands.clone(),
+            },
+        });
+    }
+
+    fn publish(&self, msg: &ServerMsg) {
+        if self.clients() == 0 {
+            return;
+        }
+        if let Ok(text) = serde_json::to_string(msg) {
             let _ = self.inner.tx.send(text.into());
+        }
+    }
+
+    /// The window sent a command that emits no state (faders, EQ, dynamics):
+    /// the phones follow through one shortly after.
+    pub fn follow_window(&self) {
+        if self.clients() > 0 {
+            refresh_soon(&self.inner);
         }
     }
 
@@ -247,6 +358,64 @@ impl Remote {
             clients: self.clients(),
             error,
         }
+    }
+}
+
+/// One digit after the point; silence for what is not a number.
+fn round1(v: f32) -> f32 {
+    if v.is_finite() {
+        (v * 10.0).round() / 10.0
+    } else {
+        -90.0
+    }
+}
+
+/// Ask the engine for a state in [`REFRESH`], once for all commands until then.
+fn refresh_soon(inner: &Arc<Inner>) {
+    if inner.refreshing.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let inner = inner.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(REFRESH).await;
+        inner.refreshing.store(false, Ordering::Relaxed);
+        let _ = inner.cmd_tx.send(EngineCommand::RequestState);
+    });
+}
+
+fn settings_message(inner: &Inner, settings: UiSettings) -> ServerMsg<'static> {
+    ServerMsg::Settings {
+        settings,
+        local_name: inner.local_name.read().expect("lock").clone(),
+    }
+}
+
+/// This pairing's name on the local network. Made from the key, without giving
+/// it away: two computers with linuxmeeter never share a name, and a new key
+/// also retires the old address.
+fn local_name(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("linuxmeeter-remote:{token}"));
+    let id: String = hash[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("linuxmeeter-{id}.local")
+}
+
+/// Answer mDNS queries for `name`, following this machine's addresses.
+fn answer(name: &str, port: u16) -> mdns_sd::Result<mdns_sd::ServiceDaemon> {
+    let instance = name.trim_end_matches(".local");
+    let no_properties: &[(&str, &str)] = &[];
+    let info = mdns_sd::ServiceInfo::new(SERVICE, instance, &format!("{name}."), "", port, no_properties)?
+        .enable_addr_auto();
+    let daemon = mdns_sd::ServiceDaemon::new()?;
+    // The server listens on IPv4 only.
+    daemon.disable_interface(mdns_sd::IfKind::IPv6)?;
+    daemon.register(info)?;
+    Ok(daemon)
+}
+
+fn withdraw(daemon: Option<mdns_sd::ServiceDaemon>) {
+    if let Some(d) = daemon {
+        let _ = d.shutdown();
     }
 }
 
@@ -413,9 +582,10 @@ fn allowed(inner: &Inner, key: &str, peer: Peer) -> bool {
         let token = inner.token.read().expect("lock");
         !token.is_empty() && same_key(&token, key)
     };
-    if !key_ok {
-        return false;
-    }
+    key_ok && on_our_network(peer)
+}
+
+fn on_our_network(peer: Peer) -> bool {
     let ip = peer.remote.ip();
     if is_local(ip) {
         return true;
@@ -441,6 +611,13 @@ async fn page(
         )
             .into_response();
     }
+    let Some((page, _)) = inner.host.get().and_then(|h| h.asset("phone.html")) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "linuxmeeter is still starting; reload in a moment.",
+        )
+            .into_response();
+    };
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -451,9 +628,76 @@ async fn page(
             (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        PAGE,
+        page,
     )
         .into_response()
+}
+
+/// Scripts, styles and fonts of the page. They are the same in every copy of
+/// linuxmeeter, so they need no key, only an address of the local network.
+async fn asset(
+    State(inner): State<Arc<Inner>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    Path(path): Path<String>,
+) -> Response {
+    if !on_our_network(peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let plain = path.split('/').all(|p| !p.is_empty() && !p.starts_with('.'));
+    let file = inner
+        .host
+        .get()
+        .filter(|_| plain)
+        .and_then(|h| h.asset(&format!("assets/{path}")));
+    match file {
+        Some((bytes, mime)) => (
+            [
+                (header::CONTENT_TYPE, mime.as_str()),
+                // The names carry a hash of the content.
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Name, icon and start address (with the key) for "Add to Home screen".
+async fn manifest(
+    State(inner): State<Arc<Inner>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    Query(q): Query<KeyQuery>,
+) -> Response {
+    if !allowed(&inner, &q.k, peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let manifest = serde_json::json!({
+        "name": "linuxmeeter",
+        "short_name": "linuxmeeter",
+        "start_url": format!("/?k={}", q.k),
+        "scope": "/",
+        "display": "fullscreen",
+        "background_color": "#0a0b0d",
+        "theme_color": "#121317",
+        "icons": [{ "src": "/icon.png", "sizes": "512x512", "type": "image/png" }],
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "application/manifest+json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        manifest.to_string(),
+    )
+        .into_response()
+}
+
+async fn icon(ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
+    if !on_our_network(peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ([(header::CONTENT_TYPE, "image/png")], ICON).into_response()
 }
 
 async fn ws(
@@ -481,9 +725,14 @@ async fn client(mut socket: WebSocket, inner: Arc<Inner>, mut kicked: watch::Rec
     let n = inner.clients.fetch_add(1, Ordering::Relaxed) + 1;
     (inner.on_clients)(n);
     let mut rx = inner.tx.subscribe();
-    let mut last_refresh = Instant::now() - Duration::from_secs(1);
 
-    // Start with the full state.
+    // Start with the look and the full state.
+    if let Some(host) = inner.host.get() {
+        let msg = settings_message(&inner, host.settings());
+        if let Ok(text) = serde_json::to_string(&msg) {
+            let _ = socket.send(Message::Text(text.into())).await;
+        }
+    }
     if let Some(text) = state_message(&inner) {
         let _ = socket.send(Message::Text(text.into())).await;
     }
@@ -494,7 +743,7 @@ async fn client(mut socket: WebSocket, inner: Arc<Inner>, mut kicked: watch::Rec
                 let Some(Ok(msg)) = msg else { break };
                 let Message::Text(text) = msg else { continue };
                 let Ok(cmd) = serde_json::from_str::<ClientCmd>(text.as_str()) else { continue };
-                handle(&inner, cmd, &mut last_refresh);
+                handle(&inner, cmd);
             }
             out = rx.recv() => match out {
                 Ok(text) => {
@@ -524,67 +773,166 @@ async fn client(mut socket: WebSocket, inner: Arc<Inner>, mut kicked: watch::Rec
 /// The current mixer state as a message for a phone.
 fn state_message(inner: &Inner) -> Option<String> {
     let state = inner.state.read().expect("lock").clone()?;
-    phone_snapshot(state)
-}
-
-fn phone_snapshot(mut state: AppState) -> Option<String> {
-    // Neither observed programs nor saved app assignments belong on the LAN.
-    state.apps.clear();
     serde_json::to_string(&ServerMsg::State { state: &state }).ok()
 }
 
-fn handle(inner: &Inner, cmd: ClientCmd, last_refresh: &mut Instant) {
-    let send = |c: EngineCommand| {
-        let _ = inner.cmd_tx.send(c);
+/// Keep `v` in a range; JSON has no NaN, but a huge number becomes infinite.
+fn within(v: &mut f32, min: f32, max: f32) {
+    *v = if v.is_finite() { v.clamp(min, max) } else { min };
+}
+
+/// The ranges of the window's own controls, whatever a phone sends.
+fn tame_eq(mut eq: EqParams) -> EqParams {
+    let tame = |b: &mut EqBand| {
+        within(&mut b.freq_hz, 20.0, 20_000.0);
+        within(&mut b.gain_db, -18.0, 18.0);
+        within(&mut b.q, 0.1, 10.0);
     };
-    match cmd {
-        ClientCmd::Gain { target, db, done } => {
-            let db = if db.is_finite() {
-                db.clamp(lm_protocol::taper::MIN_DB, lm_protocol::taper::MAX_DB)
-            } else {
-                lm_protocol::taper::MIN_DB
-            };
-            send(EngineCommand::SetGain { target, db });
-            // SetGain emits no state (the desktop fader is optimistic); the
-            // window and other phones follow at ~8/s and on release.
-            if done || last_refresh.elapsed() > Duration::from_millis(120) {
-                *last_refresh = Instant::now();
-                send(EngineCommand::RequestState);
-            }
-        }
-        ClientCmd::Mute { target, mute } => send(EngineCommand::SetMute { target, mute }),
-        ClientCmd::Mics { mute } => send(EngineCommand::SetMicsMute { mute }),
-        // Switch between saved profiles only; creating one stays a desktop action.
-        ClientCmd::Profile { name } => {
-            if lm_engine::persist::list_profiles().contains(&name) {
-                send(EngineCommand::LoadProfile { name });
-            }
-        }
+    eq.bands.iter_mut().for_each(tame);
+    eq.color.iter_mut().for_each(tame);
+    eq
+}
+
+fn tame_comp(mut p: CompParams) -> CompParams {
+    within(&mut p.threshold_db, -60.0, 0.0);
+    within(&mut p.ratio, 1.0, 20.0);
+    within(&mut p.attack_ms, 0.1, 500.0);
+    within(&mut p.release_ms, 10.0, 2000.0);
+    within(&mut p.makeup_db, -12.0, 24.0);
+    p
+}
+
+fn tame_gate(mut p: GateParams) -> GateParams {
+    within(&mut p.threshold_db, -70.0, 0.0);
+    within(&mut p.attack_ms, 0.1, 500.0);
+    within(&mut p.release_ms, 10.0, 2000.0);
+    within(&mut p.hold_ms, 1.0, 1000.0);
+    p
+}
+
+fn tame_limiter(mut p: LimiterParams) -> LimiterParams {
+    within(&mut p.threshold_db, -12.0, 0.0);
+    within(&mut p.release_ms, 1.0, 2000.0);
+    p
+}
+
+fn handle(inner: &Arc<Inner>, cmd: ClientCmd) {
+    // These emit no state (whoever drags is ahead of the engine anyway); the
+    // window and the other phones follow through a refresh.
+    let quiet = matches!(
+        cmd,
+        ClientCmd::Gain { .. }
+            | ClientCmd::Gate { .. }
+            | ClientCmd::Comp { .. }
+            | ClientCmd::Eq { .. }
+            | ClientCmd::Limiter { .. }
+            | ClientCmd::BusEq { .. }
+    );
+    let Some(cmd) = engine_command(inner, cmd) else {
+        return;
+    };
+    let _ = inner.cmd_tx.send(cmd);
+    if quiet {
+        refresh_soon(inner);
     }
+}
+
+fn engine_command(inner: &Inner, cmd: ClientCmd) -> Option<EngineCommand> {
+    Some(match cmd {
+        ClientCmd::Gain { target, mut db } => {
+            within(&mut db, lm_protocol::taper::MIN_DB, lm_protocol::taper::MAX_DB);
+            EngineCommand::SetGain { target, db }
+        }
+        ClientCmd::Mute { target, mute } => EngineCommand::SetMute { target, mute },
+        ClientCmd::Mics { mute } => EngineCommand::SetMicsMute { mute },
+        ClientCmd::Solo { strip, solo } => EngineCommand::SetSolo { strip, solo },
+        ClientCmd::Route { strip, bus, on } => EngineCommand::SetRoute { strip, bus, on },
+        ClientCmd::Gate { strip, params } => EngineCommand::SetGateParams {
+            strip,
+            params: tame_gate(params),
+        },
+        ClientCmd::Comp { strip, params } => EngineCommand::SetCompParams {
+            strip,
+            params: tame_comp(params),
+        },
+        ClientCmd::Eq { strip, params } => EngineCommand::SetEqParams {
+            strip,
+            params: tame_eq(params),
+        },
+        ClientCmd::Limiter { bus, params } => EngineCommand::SetLimiterParams {
+            bus,
+            params: tame_limiter(params),
+        },
+        ClientCmd::BusEq { bus, params } => EngineCommand::SetBusEqParams {
+            bus,
+            params: tame_eq(params),
+        },
+        ClientCmd::StripDevice { strip, hw_key, channels } => EngineCommand::SetStripDevice {
+            strip,
+            hw_key: known_device(inner, hw_key)?,
+            channels,
+        },
+        ClientCmd::BusTarget { bus, hw_key, channels } => EngineCommand::SetBusTarget {
+            bus,
+            hw_key: known_device(inner, hw_key)?,
+            channels,
+        },
+        ClientCmd::AppStrip { app, strip, profile } => {
+            EngineCommand::SetAppStrip { profile, app, strip }
+        }
+        ClientCmd::DefaultOutput { on } => EngineCommand::SetDefaultOutput { on },
+        ClientCmd::VolumeDevice { node } => EngineCommand::SetVolumeDevice {
+            node: match node {
+                Some(n) => Some(known_device(inner, n)?),
+                None => None,
+            },
+        },
+        ClientCmd::Rename { target, label } => EngineCommand::Rename { target, label },
+        // Switch between saved profiles only; `SaveProfile` creates one.
+        ClientCmd::Profile { name } => {
+            if !lm_engine::persist::list_profiles().contains(&name) {
+                return None;
+            }
+            EngineCommand::LoadProfile { name }
+        }
+        // Never over an existing profile.
+        ClientCmd::SaveProfile { name } => {
+            let name = lm_protocol::clean_profile_name(&name)?;
+            if lm_engine::persist::list_profiles().contains(&name) {
+                return None;
+            }
+            EngineCommand::SaveProfileAs { name }
+        }
+        ClientCmd::DeleteProfile { name } => EngineCommand::DeleteProfile { name },
+        ClientCmd::AddStrip { kind } => EngineCommand::AddStrip { kind, hw_key: None },
+        ClientCmd::RemoveStrip { strip } => EngineCommand::RemoveStrip { strip },
+        ClientCmd::AddBus { hardware } => EngineCommand::AddBus { hardware },
+        ClientCmd::RemoveBus { bus } => EngineCommand::RemoveBus { bus },
+        ClientCmd::Set { setting } => {
+            if let Some(host) = inner.host.get() {
+                host.set(setting);
+            }
+            return None;
+        }
+    })
+}
+
+/// `name` if it is a device in the current state, or one a strip or bus
+/// already uses (unplugged right now): the name ends up in config files and
+/// links, so nothing made up gets through.
+fn known_device(inner: &Inner, name: String) -> Option<String> {
+    let state = inner.state.read().expect("lock");
+    let s = state.as_ref()?;
+    let used = s.strips.iter().map(|x| &x.hw_key).chain(s.buses.iter().map(|b| &b.target_hw_key));
+    let known = s.devices.iter().any(|d| d.node_name == name)
+        || used.flatten().any(|k| *k == name)
+        || s.volume_device.as_ref() == Some(&name);
+    known.then_some(name)
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn phone_hides_local_apps() {
-        let mut state = super::AppState::default();
-        state.apps.push(lm_protocol::AppRoute {
-            streams: 1, on_strip: 1, name: "private-app".into(), strip: Some(3), playing: true, targets: vec!["private-sink".into()],
-        });
-        let (tx, _rx) = pipewire::channel::channel();
-        let remote = Remote::new(tx, Arc::new(RwLock::new(Some(state.clone()))), |_| {});
-        let initial = state_message(&remote.inner).unwrap();
-        let mut updates = remote.inner.tx.subscribe();
-        remote.inner.clients.store(1, Ordering::Relaxed);
-        remote.publish_state(&state);
-        let update = updates.try_recv().unwrap();
-        for json in [initial.as_str(), update.as_ref()] {
-            assert!(!json.contains("private-") && !json.contains("\"apps\""));
-        }
-    }
-
     use super::*;
-    use lm_protocol::BusId;
 
     #[test]
     fn only_local_addresses_are_served() {
@@ -676,13 +1024,12 @@ mod tests {
     #[test]
     fn commands_parse_from_the_page() {
         let c: ClientCmd =
-            serde_json::from_str(r#"{"cmd":"gain","target":{"strip":3},"db":-6.5,"done":true}"#)
+            serde_json::from_str(r#"{"cmd":"gain","target":{"strip":3},"db":-6.5}"#)
                 .unwrap();
         assert!(matches!(
             c,
             ClientCmd::Gain {
                 target: Target::Strip { strip: 3 },
-                done: true,
                 ..
             }
         ));
@@ -699,6 +1046,154 @@ mod tests {
         assert!(matches!(c, ClientCmd::Mics { mute: false }));
         let c: ClientCmd = serde_json::from_str(r#"{"cmd":"profile","name":"Gaming"}"#).unwrap();
         assert!(matches!(c, ClientCmd::Profile { .. }));
+    }
+
+    fn remote_with(state: AppState) -> Arc<Remote> {
+        let (tx, _rx) = pipewire::channel::channel();
+        Remote::new(tx, Arc::new(RwLock::new(Some(state))), |_| {})
+    }
+
+    fn parse(json: &str) -> ClientCmd {
+        serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"))
+    }
+
+    /// The shapes `src/lib/phoneIpc.ts` sends (pinned there as well).
+    #[test]
+    fn every_page_command_parses() {
+        let band = r#"{"kind":"peak","freqHz":1000,"gainDb":3,"q":1}"#;
+        let eq = format!(r#"{{"enabled":true,"bands":[{band}],"color":[]}}"#);
+        for json in [
+            r#"{"cmd":"solo","strip":1,"solo":true}"#,
+            r#"{"cmd":"route","strip":1,"bus":"A2","on":true}"#,
+            r#"{"cmd":"gate","strip":1,"params":{"enabled":true,"thresholdDb":-40,"attackMs":20,"releaseMs":100,"holdMs":50}}"#,
+            r#"{"cmd":"comp","strip":1,"params":{"enabled":true,"thresholdDb":-18,"ratio":4,"attackMs":20,"releaseMs":100,"makeupDb":0}}"#,
+            &format!(r#"{{"cmd":"eq","strip":1,"params":{eq}}}"#),
+            &format!(r#"{{"cmd":"busEq","bus":"A1","params":{eq}}}"#),
+            r#"{"cmd":"limiter","bus":"A1","params":{"enabled":true,"thresholdDb":-1,"releaseMs":50}}"#,
+            r#"{"cmd":"stripDevice","strip":1,"hwKey":"alsa_input.x","channels":[1,4294967295]}"#,
+            r#"{"cmd":"busTarget","bus":"A1","hwKey":"alsa_output.x","channels":null}"#,
+            r#"{"cmd":"appStrip","app":"Firefox","strip":null,"profile":"TV"}"#,
+            r#"{"cmd":"defaultOutput","on":true}"#,
+            r#"{"cmd":"volumeDevice","node":null}"#,
+            r#"{"cmd":"rename","target":{"bus":"A1"},"label":"Desk"}"#,
+            r#"{"cmd":"saveProfile","name":"New"}"#,
+            r#"{"cmd":"deleteProfile","name":"Old"}"#,
+            r#"{"cmd":"addStrip","kind":"virtual"}"#,
+            r#"{"cmd":"removeStrip","strip":4}"#,
+            r#"{"cmd":"addBus","hardware":false}"#,
+            r#"{"cmd":"removeBus","bus":"B3"}"#,
+        ] {
+            parse(json);
+        }
+        for (json, want) in [
+            (r#"{"cmd":"set","setting":{"theme":"console"}}"#, Setting::Theme("console".into())),
+            (r#"{"cmd":"set","setting":{"micTone":false}}"#, Setting::MicTone(false)),
+            (r#"{"cmd":"set","setting":{"sharedAppRules":true}}"#, Setting::SharedAppRules(true)),
+            (r#"{"cmd":"set","setting":{"channelSelectors":true}}"#, Setting::ChannelSelectors(true)),
+            (r#"{"cmd":"set","setting":{"notifications":true}}"#, Setting::Notifications(true)),
+            (r#"{"cmd":"set","setting":{"autostart":true}}"#, Setting::Autostart(true)),
+        ] {
+            assert!(matches!(parse(json), ClientCmd::Set { setting } if setting == want), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_full_eq_fits_into_one_message() {
+        let band = r#"{"kind":"high_shelf","freqHz":12345.678901234567,"gainDb":-12.345678901234567,"q":1.2345678901234567}"#;
+        let bands = [band; lm_protocol::MAX_EQ_BANDS].join(",");
+        let color = [band; 4].join(",");
+        let json = format!(r#"{{"cmd":"eq","strip":1,"params":{{"enabled":true,"bands":[{bands}],"color":[{color}]}}}}"#);
+        assert!(json.len() < MAX_MESSAGE, "{}", json.len());
+    }
+
+    #[test]
+    fn values_from_a_phone_stay_in_range() {
+        let r = remote_with(AppState::default());
+        let run = |json: &str| engine_command(&r.inner, parse(json)).unwrap();
+        assert!(matches!(run(r#"{"cmd":"gain","target":{"strip":1},"db":500}"#),
+            EngineCommand::SetGain { db, .. } if db == lm_protocol::taper::MAX_DB));
+        let eq = run(r#"{"cmd":"eq","strip":1,"params":{"enabled":true,"bands":[{"kind":"peak","freqHz":1e30,"gainDb":90,"q":0}],"color":[]}}"#);
+        let EngineCommand::SetEqParams { params, .. } = eq else { panic!() };
+        let b = params.bands[0];
+        assert_eq!((b.freq_hz, b.gain_db, b.q), (20_000.0, 18.0, 0.1));
+        let comp = run(r#"{"cmd":"comp","strip":1,"params":{"enabled":true,"thresholdDb":-18,"ratio":0,"attackMs":20,"releaseMs":100,"makeupDb":1e40}}"#);
+        assert!(matches!(comp, EngineCommand::SetCompParams { params, .. }
+            if params.ratio == 1.0 && params.makeup_db == -12.0));
+    }
+
+    #[test]
+    fn only_devices_that_exist_can_be_picked() {
+        let mut state = AppState::default();
+        state.devices.push(lm_protocol::DeviceInfo {
+            node_name: "alsa_output.desk".into(),
+            description: "Desk".into(),
+            media_class: "Audio/Sink".into(),
+            serial: 1,
+            channels: 2,
+            id: 5,
+        });
+        let r = remote_with(state);
+        let run = |json: &str| engine_command(&r.inner, parse(json));
+        assert!(run(r#"{"cmd":"busTarget","bus":"A1","hwKey":"alsa_output.desk","channels":null}"#).is_some());
+        assert!(run(r#"{"cmd":"busTarget","bus":"A1","hwKey":"made.up","channels":null}"#).is_none());
+        assert!(run(r#"{"cmd":"volumeDevice","node":"made.up"}"#).is_none());
+        assert!(run(r#"{"cmd":"volumeDevice","node":null}"#).is_some());
+    }
+
+    #[test]
+    fn meter_values_are_short() {
+        let text = serde_json::to_string(&[round1(-23.456_789), round1(f32::NEG_INFINITY)]).unwrap();
+        assert_eq!(text, "[-23.5,-90.0]");
+    }
+
+    #[test]
+    fn the_local_name_changes_with_the_key_and_hides_it() {
+        let name = local_name("00112233445566778899aabbccddeeff");
+        assert!(name.starts_with("linuxmeeter-") && name.ends_with(".local"));
+        assert_eq!(name.len(), "linuxmeeter-12345678.local".len());
+        assert_eq!(name, local_name("00112233445566778899aabbccddeeff"));
+        assert_ne!(name, local_name("10112233445566778899aabbccddeeff"));
+    }
+
+    struct FakeHost;
+    impl Host for FakeHost {
+        fn asset(&self, path: &str) -> Option<(Vec<u8>, String)> {
+            matches!(path, "phone.html" | "assets/x.js")
+                .then(|| (path.as_bytes().to_vec(), "text/javascript".into()))
+        }
+        fn settings(&self) -> UiSettings {
+            unimplemented!()
+        }
+        fn set(&self, _: Setting) {}
+    }
+
+    fn get_path(port: u16, path: &str) -> String {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    #[test]
+    fn the_page_needs_the_key_and_only_its_files_are_served() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let r = remote_with(AppState::default());
+        r.start(port, "key").unwrap();
+        assert!(get_path(port, "/?k=key").contains("503"), "the app is still starting");
+        r.set_host(Box::new(FakeHost));
+        assert!(get_path(port, "/?k=key").contains("phone.html"));
+        for refused in ["/", "/?k=wrong", "/manifest.webmanifest"] {
+            assert!(get_path(port, refused).contains("403"), "{refused}");
+        }
+        assert!(get_path(port, "/manifest.webmanifest?k=key").contains("/?k=key"));
+        assert!(get_path(port, "/assets/x.js").contains("200 OK"));
+        for missing in ["/assets/../phone.html", "/assets/%2e%2e/phone.html", "/assets//x.js", "/index.html"] {
+            assert!(get_path(port, missing).contains("404"), "{missing}");
+        }
+        r.stop();
     }
 
     /// Opens the phone's WebSocket; the reply's status line, plus the socket.

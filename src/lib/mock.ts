@@ -5,7 +5,7 @@
  * design iteration feels like the real app.
  */
 import type { AppState, BusId, MeterFrame, StripState } from "./types";
-import type { ClockProblem, Ipc, Target, UpdateChannel, UpdateInfo } from "./ipc";
+import type { ClockProblem, Ipc, Target, UiSettings, UpdateChannel, UpdateInfo } from "./ipc";
 import { powerSum } from "./utils/db";
 import { BUS_IDS, isHardwareBus } from "./types";
 
@@ -109,12 +109,16 @@ function findStrip(id: number): StripState | undefined {
   return state.strips.find((s) => s.id === id);
 }
 
-let mockAutostart = false;
-let mockNotifications = true;
-let mockMicTone = true;
-let mockChannelSelectors = true;
-let mockSharedAppRules = false;
-let mockTheme = new URLSearchParams(location.search).get("theme") ?? "standard";
+let mockSettings: UiSettings = {
+  theme: new URLSearchParams(location.search).get("theme") ?? "standard",
+  notifications: true,
+  micTone: true,
+  sharedAppRules: false,
+  channelSelectors: true,
+  autostart: false,
+  version: "0.4.1.r60",
+};
+const settingSubs = new Set<(s: UiSettings) => void>();
 
 /** A plausible spectrum around `level`; only the theme with a display gets one. */
 function mockBands(level: number, t: number, i: number): number[] {
@@ -204,7 +208,7 @@ function startSim(): void {
     });
 
     const frame: MeterFrame = { seq: seq++, strips: stripFrames, buses: busFrames, stripsPre, busesPre };
-    if (mockTheme === "silver") {
+    if (mockSettings.theme === "silver") {
       frame.stripBands = stripFrames.map((f, i) => mockBands(f[2]!, t, i));
       frame.busBands = busFrames.map((f, i) => mockBands(f[2]!, t, i + 9));
     }
@@ -226,6 +230,11 @@ export const mockIpc: Ipc = {
   setMute: (t, mute) => {
     const o = target(t);
     if (o) o.mute = mute;
+    return Promise.resolve();
+  },
+  setMicsMute: (mute) => {
+    for (const s of state.strips) if (s.kind === "hardware") s.mute = mute;
+    emitState();
     return Promise.resolve();
   },
   setSolo: (stripId, solo) => {
@@ -322,34 +331,19 @@ export const mockIpc: Ipc = {
     emitState();
     return Promise.resolve();
   },
-  getNotifications: () => Promise.resolve(mockNotifications),
-  getMicTone: () => Promise.resolve(mockMicTone),
-  setMicTone: (on) => {
-    mockMicTone = on;
+  getUiSettings: () => Promise.resolve({ ...mockSettings }),
+  setUiSetting: (change) => {
+    mockSettings = { ...mockSettings, ...change };
+    for (const cb of settingSubs) cb({ ...mockSettings });
     return Promise.resolve();
   },
-  getTheme: () => Promise.resolve(mockTheme),
-  setTheme: (theme) => {
-    mockTheme = theme;
-    return Promise.resolve();
-  },
-  getSharedAppRules: () => Promise.resolve(mockSharedAppRules),
-  setSharedAppRules: (on) => {
-    mockSharedAppRules = on;
-    return Promise.resolve();
-  },
-  getChannelSelectors: () => Promise.resolve(mockChannelSelectors),
-  setChannelSelectors: (on) => {
-    mockChannelSelectors = on;
-    return Promise.resolve();
+  onUiSettings: (cb) => {
+    settingSubs.add(cb);
+    return () => settingSubs.delete(cb);
   },
   setVolumeDevice: (node) => {
     state.volumeDevice = node;
     emitState();
-    return Promise.resolve();
-  },
-  setNotifications: (on) => {
-    mockNotifications = on;
     return Promise.resolve();
   },
   getExePath: () => Promise.resolve("/usr/bin/linuxmeeter"),
@@ -466,11 +460,6 @@ export const mockIpc: Ipc = {
   },
   openReleasePage: (url) => {
     window.open(url, "_blank");
-    return Promise.resolve();
-  },
-  getAutostart: () => Promise.resolve(mockAutostart),
-  setAutostart: (on) => {
-    mockAutostart = on;
     return Promise.resolve();
   },
   onMeters: (cb) => {

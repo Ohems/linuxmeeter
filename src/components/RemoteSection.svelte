@@ -54,8 +54,8 @@
   <div>
     <div class="label">Phone remote</div>
     <div class="hint">
-      Faders, mute, microphones and profiles from your phone's browser — scan the code. Only devices on your home
-      network that have the code can connect.
+      The mixer on your phone or tablet, with EQ, routing, settings and the theme. Scan the code once, then add the
+      page to the home screen. Only devices on your home network that have the code can connect.
     </div>
   </div>
   <button class="toggle" class:active={info?.enabled} aria-pressed={!!info?.enabled} disabled={busy} onclick={toggle}>

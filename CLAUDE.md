@@ -221,7 +221,7 @@ Gain commands intentionally emit no `State` event from the engine for the same r
 
 ### Themes
 
-`ui.theme` (Settings → Theme, `theme` in `app.toml`, `get_theme`/`set_theme`; localStorage only
+`ui.theme` (Settings → Theme, `theme` in `app.toml`, `set_ui_setting`; localStorage only
 avoids a flash at start) sets `<html data-theme>`. `src/styles/themes.css` sets the tokens per
 theme, which is all that panels, menus and banners need, then dresses `.app`/`.rack`;
 `src/lib/themes.ts` has what is drawn on canvases. A theme switch rebuilds `StripRack` (`{#key}`),
@@ -233,7 +233,7 @@ because meters read colours and sizes once. Keep themes cheap:
 - segmented meters copy pre-painted lit/unlit columns; do not draw segments per frame.
 - the spectrum ("silver") is real: `SetSpectrum` switches band-pass filters on in the strip/bus
   output taps (`meter.rs` `BandBank`, `SPECTRUM_BANDS`) and `MeterFrame.strip_bands`/`bus_bands`.
-  `set_theme` turns them off for every other theme. VU needles ("console") only need the RMS.
+  `change_setting` turns them off for every other theme. VU needles ("console") only need the RMS.
 
 ### EQ band layout
 
@@ -295,11 +295,32 @@ written atomically). Backups (`backup.rs`, `ctl export|import`, Settings panel) 
 every profile, the active one and `app.toml`; the engine writes imported profiles itself
 (`ImportProfiles`) so its autosave cannot race the import.
 
-The phone remote (`remote.rs` + `remote.html`, axum on port 8723) is off by default.
+The phone remote (`remote.rs` + the phone page, below, axum on port 8723) is off by default.
 Requests need the key from `app.toml` (in the QR code's URL) and a local source address
-(`is_local`). One WebSocket per phone: the pump publishes every `State` and every third
-`MeterFrame`; `SetGain` from a phone is followed by `RequestState` (throttled) so the
-window follows. Meters stay enabled while a phone is connected (`apply_meters`).
+(`is_local`). One WebSocket per phone: the pump publishes every `State` and every
+second `MeterFrame`; commands that emit no `State` (gain, EQ, dynamics) are followed by one
+coalesced `RequestState` so window and phones follow each other (`refresh_soon`). Meters stay enabled while a phone is connected (`apply_meters`).
+
+Everything a phone may do is in `ClientCmd` / `Setting` (values are clamped, devices must
+exist); `src/lib/phoneIpc.ts` mirrors it, change both together. `main.rs` lends the server the
+page's files and the UI settings through the `Host` trait. UI settings have one path for window
+and phone: `set_ui_setting` → `change_setting` → `settings_changed` + a message to the phones.
+Updates, backups, shortcuts, clock and pairing stay on the computer. The server answers mDNS
+for `linuxmeeter-<hash of the key>.local`, so a saved page survives a new IP address.
+
+### Phone page
+
+`phone.html` + `src/phone/` is a second build (`vite.phone.config.ts`, run by `pnpm build`
+after the window's, into the same `dist/`). It reuses `mixer`, `ui`, the meters, the themes and
+the EQ/dynamics/apps panels; `ipc` is `phoneIpc` there and `PHONE` (`platform.ts`) is true.
+It is for every phone and tablet, and iOS 12 (Safari 12.1) is the oldest it must run on:
+`safari12` syntax target, a PostCSS step for `:is()` and flex `gap`, and `compat.ts` for
+missing browser features (Pointer Events, ResizeObserver, `replaceAll`, …). In shared
+components avoid what neither covers: `aspect-ratio`, `clamp()`, container queries,
+WebP. Slow old devices get 15 fps meters and no RGB glow (`LEGACY`); others lose nothing.
+Test old browsers with WebKitGTK 2.24, current ones with Playwright's Chromium.
+
+### Updates, clock helper, volume keys, ctl
 
 The updater (`updater.rs`) reads GitHub releases: "stable" compares the latest release
 tag with `LM_BUILD_VERSION`, "edge" compares the commit in `linuxmeeter-edge-<arch|debian>.sha`
@@ -362,7 +383,7 @@ manual moves stand. Streams with a rule are left out of `restore_streams`/`retar
 `SetSharedAppRules` (`shared_app_rules` in `app.toml`) makes `switch_profile` run `carry_app_rules`:
 the incoming profile takes the running rules. When the default metadata goes or comes,
 `release_policy_ports` drops our links for 500 ms. `make test-policy` tests this with a real
-WirePlumber. The phone never gets the app list.
+WirePlumber. The phone page shows and changes the rules too.
 
 ## Conventions and gotchas
 

@@ -108,11 +108,16 @@ from source (below).
   Settings → Shortcuts. On other desktops, bind the `linuxmeeter ctl …`
   commands Settings lists to keys in the desktop's own shortcut settings
 - **Phone remote** — Settings → Phone remote, scan the QR code: your phone's
-  browser controls every fader, mute, the microphones and the profile, with
-  live meters. No app; only devices on your network with the code's key
-  connect
+  browser becomes a second screen for the mixer, upright or on its side, with
+  live meters and the theme of the window. Faders, mute, solo, routing, EQ,
+  dynamics, limiter, devices, app routing, profiles and settings all work from
+  there. Add the page to the home screen and it opens without an address bar and
+  stays paired. No app; runs in current phone browsers and back to iOS 12. Only
+  devices on your network with the code's key connect. The connection is not
+  encrypted, so others on the same network could read along (device, profile and
+  program names); switch it on only in networks you trust
 
-  <img src="docs/screenshot-phone.png" alt="Phone remote" width="300">
+  <img src="docs/screenshot-phone.png" alt="Phone remote" width="600">
 
 - **Updates in the app** — a banner in the window tells you when there is a new
   version, and one click installs it (Arch and Debian; password prompt, then a
@@ -180,7 +185,7 @@ A dead client may need restarting before it creates a stream. Recording streams
 and unassigned playback keep the existing 60-second reconnect behavior.
 
 Older profiles load with no rules. Profile files and backups include saved app
-names. The phone remote receives no app list or rules. Back up before downgrading,
+names. The phone remote shows and changes them too. Back up before downgrading,
 since older versions can discard assignments on save.
 
 ## Requirements

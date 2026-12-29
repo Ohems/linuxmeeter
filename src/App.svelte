@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ipc } from "./lib/ipc";
   import { mixer } from "./lib/state/mixer.svelte";
   import { ui } from "./lib/state/ui.svelte";
   import { update } from "./lib/state/update.svelte";
@@ -15,10 +14,8 @@
 
   onMount(() => {
     void mixer.init();
-    void ui.loadTheme();
-    void ipc.getChannelSelectors().then((on) => (ui.channelSelectors = on));
-    void ipc.getSharedAppRules().then((on) => (ui.sharedAppRules = on));
-    return update.init();
+    const offs = [ui.init(), update.init()];
+    return () => offs.forEach((off) => off());
   });
 
   let eqStrip = $derived(ui.eqStrip !== null ? mixer.strip(ui.eqStrip) : undefined);

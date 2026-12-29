@@ -33,7 +33,8 @@ export function vdrag(el: HTMLElement, opts: VDragOptions): { destroy(): void } 
     dragging = true;
     startVal = val = opts.get();
     lastY = e.clientY;
-    if (opts.jump) {
+    // A finger lands anywhere, often while scrolling: only a mouse jumps.
+    if (opts.jump && e.pointerType !== "touch") {
       val = clamp01(opts.jump(e, el));
       opts.set(val);
     }

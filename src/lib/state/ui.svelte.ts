@@ -1,5 +1,5 @@
 import type { BusId } from "../types";
-import { ipc } from "../ipc";
+import { ipc, type SettingChange, type UiSettings } from "../ipc";
 import { themeOf, type ThemeId } from "../themes";
 import { setVu } from "./meters";
 
@@ -25,11 +25,17 @@ class UiStore {
   dynStrip = $state<number | null>(null);
   /** Settings panel (notifications, global shortcuts). */
   settingsOpen = $state(false);
-  /** Show the channel selectors / Mono/Stereo/Error badges in strip headers. */
-  channelSelectors = $state(true);
-  /** App assignments apply to every profile (Settings). */
-  sharedAppRules = $state(false);
-  /** Look of the window. Set it through `applyTheme` / `pickTheme`. */
+  /** The app's settings; change them with `set`. */
+  settings = $state<UiSettings>({
+    theme: "standard",
+    notifications: true,
+    micTone: true,
+    sharedAppRules: false,
+    channelSelectors: true,
+    autostart: false,
+    version: "",
+  });
+  /** Look of the window. Follows `settings.theme`. */
   theme = $state<ThemeId>("standard");
 
   constructor() {
@@ -49,13 +55,21 @@ class UiStore {
     }
   }
 
-  async loadTheme(): Promise<void> {
-    this.applyTheme(await ipc.getTheme());
+  /** Load the settings and follow changes, also those made elsewhere (a phone, the PC, an import). */
+  init(): () => void {
+    const off = ipc.onUiSettings((s) => this.#take(s));
+    void ipc.getUiSettings().then((s) => this.#take(s));
+    return off;
   }
 
-  pickTheme(id: ThemeId): void {
-    this.applyTheme(id);
-    void ipc.setTheme(id);
+  #take(s: UiSettings): void {
+    this.settings = s;
+    if (s.theme !== this.theme) this.applyTheme(s.theme);
+  }
+
+  set(change: SettingChange): void {
+    this.#take({ ...this.settings, ...change });
+    void ipc.setUiSetting(change);
   }
 }
 

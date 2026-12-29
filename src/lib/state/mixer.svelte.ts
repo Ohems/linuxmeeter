@@ -8,6 +8,10 @@ import { CH_NULL, type AppRoute, type AppState, type BusId, type BusState, type 
 import { ipc, type Target } from "../ipc";
 import { ingestFrame, setWindowVisible } from "./meters";
 
+/** Values dragged continuously; the engine answers them late or not at all. */
+type HeldField = "gainDb" | "gate" | "comp" | "eq" | "limiter";
+const HOLD_MS = 700;
+
 class MixerStore {
   apps = $state<AppRoute[]>([]);
   strips = $state<StripState[]>([]);
@@ -25,6 +29,9 @@ class MixerStore {
   /** Per-target pending gain send (rAF-throttled). */
   #pendingGain = new Map<string, { target: Target; db: number }>();
   #flushScheduled = false;
+  /** What was changed here a moment ago, by target and field: a state that was
+   *  already on its way (or answers another device's change) must not undo it. */
+  #edited = new Map<string, number>();
   /** Targets with an active drag: incoming backend echoes are ignored for these. */
   #dragging = new Set<string>();
 
@@ -50,25 +57,12 @@ class MixerStore {
     }
   }
 
-  #apply(s: AppState, guardDragging = false): void {
-    if (guardDragging && this.#dragging.size > 0) {
-      // Keep locally-dragged gains; take everything else.
-      const held = new Map<string, number>();
-      for (const key of this.#dragging) {
-        const t = keyToTarget(key);
-        const cur = this.#find(t);
-        if (cur) held.set(key, cur.gainDb);
-      }
-      this.strips = s.strips;
-      this.buses = s.buses;
-      for (const [key, db] of held) {
-        const o = this.#find(keyToTarget(key));
-        if (o) o.gainDb = db;
-      }
-    } else {
-      this.strips = s.strips;
-      this.buses = s.buses;
-    }
+  #apply(s: AppState, guardEdits = false): void {
+    // Another profile's values are never "ours", however recent the edit.
+    if (guardEdits && s.profileName === this.profileName) this.#keepEdits(s);
+    else this.#edited.clear();
+    this.strips = s.strips;
+    this.buses = s.buses;
     // Rust sends CH_NULL (u32::MAX) for an unlinked side; TS uses null.
     for (const t of [...this.strips, ...this.buses]) {
       if (t.channels && t.channels !== null) {
@@ -83,6 +77,30 @@ class MixerStore {
     this.volumeDevice = s.volumeDevice ?? null;
     this.ready = true;
     this.error = null;
+  }
+
+  #touch(target: Target, field: HeldField): void {
+    this.#edited.set(`${targetKey(target)}:${field}`, Date.now());
+  }
+
+  /** Put dragged gains and fresh edits into an incoming state. */
+  #keepEdits(s: AppState): void {
+    const held = [...this.#dragging].map((key) => `${key}:gainDb`);
+    for (const [key, at] of this.#edited) {
+      if (Date.now() - at < HOLD_MS) held.push(key);
+      else this.#edited.delete(key);
+    }
+    for (const key of held) {
+      const [kind, id, field] = key.split(":") as [string, string, HeldField];
+      const mine = this.#find(keyToTarget(`${kind}:${id}`));
+      const theirs = kind === "s" ? s.strips.find((x) => x.id === Number(id)) : s.buses.find((x) => x.id === id);
+      if (mine && theirs && field in mine) Object.assign(theirs, { [field]: $state.snapshot(mine)[field as "gainDb"] });
+    }
+  }
+
+  setMicsMute(mute: boolean): void {
+    for (const s of this.strips) if (s.kind === "hardware") s.mute = mute;
+    void ipc.setMicsMute(mute);
   }
 
   setVolumeDevice(node: string | null): void {
@@ -114,6 +132,7 @@ class MixerStore {
   setGain(target: Target, db: number): void {
     const o = this.#find(target);
     if (o) o.gainDb = db;
+    this.#touch(target, "gainDb");
     this.#pendingGain.set(targetKey(target), { target, db });
     if (!this.#flushScheduled) {
       this.#flushScheduled = true;
@@ -148,30 +167,35 @@ class MixerStore {
   setGateParams(stripId: number, params: GateParams): void {
     const s = this.strip(stripId);
     if (s) s.gate = params;
+    this.#touch({ strip: stripId }, "gate");
     void ipc.setGateParams(stripId, params);
   }
 
   setCompParams(stripId: number, params: CompParams): void {
     const s = this.strip(stripId);
     if (s) s.comp = params;
+    this.#touch({ strip: stripId }, "comp");
     void ipc.setCompParams(stripId, params);
   }
 
   setEqParams(stripId: number, params: EqParams): void {
     const s = this.strip(stripId);
     if (s) s.eq = params;
+    this.#touch({ strip: stripId }, "eq");
     void ipc.setEqParams(stripId, params);
   }
 
   setBusEqParams(bus: BusId, params: EqParams): void {
     const b = this.bus(bus);
     if (b) b.eq = params;
+    this.#touch({ bus }, "eq");
     void ipc.setBusEqParams(bus, params);
   }
 
   setLimiterParams(bus: BusId, params: LimiterParams): void {
     const b = this.bus(bus);
     if (b) b.limiter = params;
+    this.#touch({ bus }, "limiter");
     void ipc.setLimiterParams(bus, params);
   }
 

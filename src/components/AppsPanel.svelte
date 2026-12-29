@@ -13,7 +13,7 @@
   let visible = $derived(found.filter((r) => r.matches[filter]));
 </script>
 
-<ToolDialog title="App routing" context={ui.sharedAppRules ? "All profiles" : mixer.profileName} icon="apps" close={() => ui.appsOpen = false}>
+<ToolDialog title="App routing" context={ui.settings.sharedAppRules ? "All profiles" : mixer.profileName} icon="apps" close={() => ui.appsOpen = false}>
   <div class="toolbar">
     <label class="search">
       <ToolIcon name="search" />
@@ -29,7 +29,7 @@
       {/each}
     </div>
   </div>
-  <p class="hint">One rule per exact app name, {ui.sharedAppRules ? "for all profiles" : "saved in this profile"}. Picking a strip moves all matching streams.</p>
+  <p class="hint">One rule per exact app name, {ui.settings.sharedAppRules ? "for all profiles" : "saved in this profile"}. Picking a strip moves all matching streams.</p>
   <div class="row headings"><span>Application</span><span>Current output</span><span>Saved strip</span></div>
   <!-- Keep the filters in place while narrowing a long list. -->
   <div class="list" style:--rows={Math.max(1, Math.min(8, rows.length))}>

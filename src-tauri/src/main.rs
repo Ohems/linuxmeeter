@@ -214,6 +214,8 @@ fn import_text(app: &tauri::AppHandle, data: &AppData, text: &str) -> Result<Vec
         })
         .map_err(|_| "engine unavailable".to_string())?;
     let _ = app.emit("shortcuts_changed", ());
+    apply_theme(&data.cmd_tx, &b.app.theme);
+    announce_settings(app);
     Ok(names)
 }
 
@@ -300,6 +302,14 @@ fn send(data: &tauri::State<AppData>, cmd: EngineCommand) -> Result<(), String> 
         .map_err(|_| "engine unavailable".to_string())
 }
 
+/// For commands the engine answers with no state, because the window is ahead
+/// of it anyway: connected phones follow a moment later.
+fn send_quiet(data: &tauri::State<AppData>, cmd: EngineCommand) -> Result<(), String> {
+    send(data, cmd)?;
+    data.remote.follow_window();
+    Ok(())
+}
+
 /// Off the main thread (`async`): it may wait, and the window has to stay
 /// responsive meanwhile.
 #[tauri::command(async)]
@@ -316,7 +326,7 @@ fn get_state(data: tauri::State<AppData>) -> Result<AppState, String> {
 
 #[tauri::command]
 fn set_gain(data: tauri::State<AppData>, target: Target, db: f64) -> Result<(), String> {
-    send(
+    send_quiet(
         &data,
         EngineCommand::SetGain {
             target,
@@ -328,6 +338,11 @@ fn set_gain(data: tauri::State<AppData>, target: Target, db: f64) -> Result<(), 
 #[tauri::command]
 fn set_mute(data: tauri::State<AppData>, target: Target, mute: bool) -> Result<(), String> {
     send(&data, EngineCommand::SetMute { target, mute })
+}
+
+#[tauri::command]
+fn set_mics_mute(data: tauri::State<AppData>, mute: bool) -> Result<(), String> {
+    send(&data, EngineCommand::SetMicsMute { mute })
 }
 
 #[tauri::command]
@@ -364,7 +379,7 @@ fn set_gate_params(
     strip_id: StripId,
     params: GateParams,
 ) -> Result<(), String> {
-    send(
+    send_quiet(
         &data,
         EngineCommand::SetGateParams {
             strip: strip_id,
@@ -379,7 +394,7 @@ fn set_comp_params(
     strip_id: StripId,
     params: CompParams,
 ) -> Result<(), String> {
-    send(
+    send_quiet(
         &data,
         EngineCommand::SetCompParams {
             strip: strip_id,
@@ -394,7 +409,7 @@ fn set_eq_params(
     strip_id: StripId,
     params: EqParams,
 ) -> Result<(), String> {
-    send(
+    send_quiet(
         &data,
         EngineCommand::SetEqParams {
             strip: strip_id,
@@ -409,7 +424,7 @@ fn set_limiter_params(
     bus: BusId,
     params: LimiterParams,
 ) -> Result<(), String> {
-    send(&data, EngineCommand::SetLimiterParams { bus, params })
+    send_quiet(&data, EngineCommand::SetLimiterParams { bus, params })
 }
 
 #[tauri::command]
@@ -418,7 +433,7 @@ fn set_bus_eq_params(
     bus: BusId,
     params: EqParams,
 ) -> Result<(), String> {
-    send(&data, EngineCommand::SetBusEqParams { bus, params })
+    send_quiet(&data, EngineCommand::SetBusEqParams { bus, params })
 }
 
 #[tauri::command]
@@ -563,63 +578,82 @@ fn restart_into(app: &tauri::AppHandle) {
     }
 }
 
-#[tauri::command]
-fn get_mic_tone() -> bool {
-    settings::get().mic_tone
-}
-
-#[tauri::command]
-fn set_mic_tone(on: bool) -> Result<(), String> {
-    settings::update(|s| s.mic_tone = on)
-}
-
 /// Only this theme shows a spectrum, so only it makes the engine measure one.
 fn apply_theme(cmd_tx: &pipewire::channel::Sender<EngineCommand>, theme: &str) {
     let _ = cmd_tx.send(EngineCommand::SetSpectrum { on: theme == "silver" });
 }
 
-#[tauri::command]
-fn get_theme() -> String {
-    settings::get().theme
+fn ui_settings(data: &AppData) -> remote::UiSettings {
+    let s = settings::get();
+    remote::UiSettings {
+        theme: s.theme,
+        notifications: data
+            .notifier
+            .enabled
+            .load(std::sync::atomic::Ordering::Relaxed),
+        mic_tone: s.mic_tone,
+        shared_app_rules: s.shared_app_rules,
+        channel_selectors: s.channel_selectors,
+        autostart: get_autostart(),
+        version: updater::BUILD_VERSION.to_string(),
+    }
+}
+
+/// Change a setting, from the window or from a phone; both are told.
+fn change_setting(app: &tauri::AppHandle, setting: remote::Setting) -> Result<(), String> {
+    use remote::Setting::*;
+    let data = app.state::<AppData>();
+    let done = match setting {
+        Theme(theme) => {
+            apply_theme(&data.cmd_tx, &theme);
+            settings::update(|s| s.theme = theme)
+        }
+        Notifications(on) => data.notifier.set_enabled(on),
+        MicTone(on) => settings::update(|s| s.mic_tone = on),
+        SharedAppRules(on) => {
+            let _ = data.cmd_tx.send(EngineCommand::SetSharedAppRules { on });
+            settings::update(|s| s.shared_app_rules = on)
+        }
+        ChannelSelectors(on) => settings::update(|s| s.channel_selectors = on),
+        Autostart(on) => write_autostart(on),
+    };
+    announce_settings(app);
+    done
+}
+
+fn announce_settings(app: &tauri::AppHandle) {
+    let data = app.state::<AppData>();
+    let now = ui_settings(&data);
+    let _ = app.emit("settings_changed", &now);
+    data.remote.publish_settings(now);
+}
+
+/// The app side of the phone remote.
+struct PhoneHost(tauri::AppHandle);
+
+impl remote::Host for PhoneHost {
+    fn asset(&self, path: &str) -> Option<(Vec<u8>, String)> {
+        let a = self.0.asset_resolver().get(path.to_string())?;
+        Some((a.bytes, a.mime_type))
+    }
+    fn settings(&self) -> remote::UiSettings {
+        ui_settings(&self.0.state::<AppData>())
+    }
+    fn set(&self, setting: remote::Setting) {
+        if let Err(e) = change_setting(&self.0, setting) {
+            tracing::warn!("setting from the phone: {e}");
+        }
+    }
 }
 
 #[tauri::command]
-fn set_theme(theme: String, data: tauri::State<'_, AppData>) -> Result<(), String> {
-    apply_theme(&data.cmd_tx, &theme);
-    settings::update(|s| s.theme = theme)
+fn get_ui_settings(data: tauri::State<AppData>) -> remote::UiSettings {
+    ui_settings(&data)
 }
 
 #[tauri::command]
-fn get_shared_app_rules() -> bool {
-    settings::get().shared_app_rules
-}
-
-#[tauri::command]
-fn set_shared_app_rules(on: bool, data: tauri::State<'_, AppData>) -> Result<(), String> {
-    let _ = data.cmd_tx.send(EngineCommand::SetSharedAppRules { on });
-    settings::update(|s| s.shared_app_rules = on)
-}
-
-#[tauri::command]
-fn get_channel_selectors() -> bool {
-    settings::get().channel_selectors
-}
-
-#[tauri::command]
-fn set_channel_selectors(on: bool) -> Result<(), String> {
-    settings::update(|s| s.channel_selectors = on)
-}
-
-#[tauri::command]
-fn get_notifications(data: tauri::State<AppData>) -> bool {
-    data.notifier
-        .enabled
-        .load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[tauri::command]
-fn set_notifications(data: tauri::State<AppData>, on: bool) -> Result<(), String> {
-    data.notifier.set_enabled(on)
+fn set_ui_setting(app: tauri::AppHandle, setting: remote::Setting) -> Result<(), String> {
+    change_setting(&app, setting)
 }
 
 /// Absolute path of this binary, for shortcut commands.
@@ -981,13 +1015,11 @@ fn autostart_path() -> std::path::PathBuf {
         .join("autostart/linuxmeeter.desktop")
 }
 
-#[tauri::command]
 fn get_autostart() -> bool {
     autostart_path().exists()
 }
 
-#[tauri::command]
-fn set_autostart(on: bool) -> Result<(), String> {
+fn write_autostart(on: bool) -> Result<(), String> {
     let path = autostart_path();
     if on {
         // Not current_exe(): after a package update that is "… (deleted)".
@@ -1123,6 +1155,7 @@ fn main() {
             get_state,
             set_gain,
             set_mute,
+            set_mics_mute,
             set_solo,
             set_route,
             set_gate_params,
@@ -1138,26 +1171,16 @@ fn main() {
             remove_strip,
             add_bus,
             remove_bus,
-            get_autostart,
-            set_autostart,
             rename,
             load_profile,
             save_profile_as,
             delete_profile,
-            get_notifications,
-            set_notifications,
+            get_ui_settings,
+            set_ui_setting,
             get_exe_path,
             get_shortcuts,
             set_volume_device,
             set_shortcut,
-            get_mic_tone,
-            set_mic_tone,
-            get_theme,
-            set_theme,
-            get_shared_app_rules,
-            set_shared_app_rules,
-            get_channel_selectors,
-            set_channel_selectors,
             check_update,
             get_update_offer,
             dismiss_update,
@@ -1372,6 +1395,7 @@ fn main() {
                 }
             }));
             app.manage(ctl);
+            remote.set_host(Box::new(PhoneHost(app.handle().clone())));
 
             follow_visibility(app.handle())?;
             if std::env::args().any(|a| a == "--minimized") {

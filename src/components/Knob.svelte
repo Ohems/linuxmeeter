@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PHONE } from "../lib/platform";
   import { ui } from "../lib/state/ui.svelte";
   import { themeOf } from "../lib/themes";
   import { vdrag } from "../lib/utils/vdrag";
@@ -42,6 +43,7 @@
   const A0 = -135;
   const SWEEP = 270;
 
+  /** The value takes the label's place under the mouse; a finger covers it, so phones show both. */
   let hovering = $state(false);
   let t = $derived(Math.max(0, Math.min(1, toT(value))));
   let angle = $derived(A0 + SWEEP * t);
@@ -69,7 +71,7 @@
   aria-valuemin={min}
   aria-valuemax={max}
   aria-valuenow={Math.round(value * 10) / 10}
-  onpointerenter={() => (hovering = true)}
+  onpointerenter={() => (hovering = !PHONE)}
   onpointerleave={() => (hovering = false)}
   onkeydown={(e) => {
     const step = e.shiftKey ? 0.002 : 0.02;
@@ -115,6 +117,7 @@
   {:else}
     <div class="lbl" class:val={hovering}>{hovering ? fmt(value) : label}</div>
   {/if}
+  {#if PHONE}<div class="lbl val">{fmt(value)}</div>{/if}
 </div>
 
 <style>

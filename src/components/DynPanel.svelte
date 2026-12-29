@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { StripState } from "../lib/types";
+  import { PHONE } from "../lib/platform";
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
   import Knob from "./Knob.svelte";
@@ -35,7 +36,7 @@
   // ---- live view: what the gate and compressor do to the signal now ----
   // One renderer on the strip's pre-dynamics meter draws all three canvases.
   const GR_RANGE = 24;
-  const GATE_W = 330;
+  const GATE_W = PHONE ? Math.min(330, window.innerWidth - 90) : 330;
   const GATE_H = 16;
   const GATE_MIN = -70;
   let live: HTMLCanvasElement;
@@ -244,11 +245,11 @@
     const c = strip.comp;
     const kx = xFor(c.thresholdDb);
     const ky = yFor(Math.max(DB_MIN, Math.min(0, c.thresholdDb + c.makeupDb)));
-    if (Math.hypot(kx - mx, ky - my) < 14) return "knee";
+    if (Math.hypot(kx - mx, ky - my) < (PHONE ? 28 : 14)) return "knee";
     // Near the curve, right of the knee?
     if (mx > kx + 6) {
       const curveY = yFor(Math.max(DB_MIN, Math.min(0, transfer(xDb(mx)))));
-      if (Math.abs(curveY - my) < 14) return "slope";
+      if (Math.abs(curveY - my) < (PHONE ? 28 : 14)) return "slope";
     }
     return null;
   }

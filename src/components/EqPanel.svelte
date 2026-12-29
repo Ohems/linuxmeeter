@@ -1,5 +1,8 @@
 <script lang="ts">
   import { MAX_EQ_BANDS, type BusState, type EqBand, type EqBandKind, type EqParams, type StripState } from "../lib/types";
+  import { innerHeight, innerWidth } from "svelte/reactivity/window";
+  import { PHONE } from "../lib/platform";
+  import Slider from "./Slider.svelte";
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
   import { EQ_FMAX, EQ_FMIN, freqToX, hasGain, responseCurve, xToFreq } from "../lib/utils/eq";
@@ -18,8 +21,9 @@
     else if (bus) mixer.setBusEqParams(bus.id, eq);
   }
 
-  const W = 456;
-  const H = 180;
+  /** Fixed in the window; as large as the screen allows on a phone. */
+  let W = $derived(PHONE ? Math.min(620, (innerWidth.current ?? 375) - 24) : 456);
+  let H = $derived(PHONE ? Math.max(150, Math.min(240, (innerHeight.current ?? 600) - 190)) : 180);
   const DB_RANGE = 18; // ±18 dB display
 
   let canvas: HTMLCanvasElement;
@@ -74,6 +78,8 @@
     const bands = cur.bands.map((b, j) => (j === i ? { ...b, ...patch } : b));
     setEq({ ...cur, bands, enabled: true });
   }
+
+  const round = (v: number, step: number) => Math.round(v / step) * step;
 
   function fmtFreq(f: number): string {
     return f >= 1000 ? `${(f / 1000).toFixed(f >= 10000 ? 0 : 1)}k` : `${Math.round(f)}`;
@@ -170,7 +176,7 @@
   // ---- interaction ----
   function bandAt(mx: number, my: number): number | null {
     let best: number | null = null;
-    let bestDist = 14;
+    let bestDist = PHONE ? 30 : 14;
     cur.bands.forEach((b, i) => {
       const dx = freqToX(b.freqHz, W) - mx;
       const dy = bandY(b) - my;
@@ -332,6 +338,20 @@
       {onwheel}
       title="Drag a point: frequency/gain · wheel: Q · double-click empty space: add a point · double-click a point: remove it"
     ></canvas>
+
+    {#if PHONE && cur.bands[selected]}
+      {@const b = cur.bands[selected]!}
+      <div class="sliders">
+        <Slider label="FREQ" min={EQ_FMIN} max={EQ_FMAX} log value={b.freqHz} text={`${fmtFreq(b.freqHz)}Hz`}
+          onchange={(v) => setBand(selected, { freqHz: Math.round(v) })} />
+        {#if hasGain(b.kind)}
+          <Slider label="GAIN" min={-DB_RANGE} max={DB_RANGE} value={b.gainDb} text={`${b.gainDb.toFixed(1)} dB`}
+            onchange={(v) => setBand(selected, { gainDb: round(v, 0.5) })} />
+        {/if}
+        <Slider label="Q" min={0.1} max={10} log value={b.q} text={b.q.toFixed(2)}
+          onchange={(v) => setBand(selected, { q: Math.round(v * 100) / 100 })} />
+      </div>
+    {/if}
 
     <div class="bands">
       {#each cur.bands as b, i}

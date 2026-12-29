@@ -5,6 +5,7 @@
  */
 import { CH_NULL, type AppState, type BusId, type ChannelPair, type StripKind, type CompParams, type EqParams, type GateParams, type LimiterParams, type MeterFrame } from "./types";
 import { mockIpc } from "./mock";
+import { phoneIpc } from "./phoneIpc";
 import { gainToWire } from "./utils/db";
 
 export type Target = { strip: number } | { bus: BusId };
@@ -36,6 +37,23 @@ export interface RemoteInfo {
   error: string | null;
 }
 
+/** The app settings, as the window and a phone show them (`UiSettings` in remote.rs). */
+export interface UiSettings {
+  /** Look of the window and the phone page (lib/themes.ts); unknown ids fall back to "standard". */
+  theme: string;
+  notifications: boolean;
+  /** Warning tone when the microphones are muted / go live. */
+  micTone: boolean;
+  /** Same app assignments in every profile, instead of each profile's own. */
+  sharedAppRules: boolean;
+  /** Show the channel selectors / Mono/Stereo/Error badges in strip headers. */
+  channelSelectors: boolean;
+  autostart: boolean;
+  version: string;
+}
+/** One setting to change, e.g. `{ micTone: false }`. */
+export type SettingChange = Partial<Omit<UiSettings, "version">>;
+
 export type UpdateChannel = "stable" | "edge";
 export interface UpdateAsset {
   name: string;
@@ -62,6 +80,8 @@ export interface Ipc {
   getState(): Promise<AppState>;
   setGain(target: Target, db: number): Promise<void>;
   setMute(target: Target, mute: boolean): Promise<void>;
+  /** Mute or unmute every hardware input. */
+  setMicsMute(mute: boolean): Promise<void>;
   setSolo(stripId: number, solo: boolean): Promise<void>;
   setRoute(stripId: number, bus: BusId, on: boolean): Promise<void>;
   setGateParams(stripId: number, params: GateParams): Promise<void>;
@@ -79,22 +99,12 @@ export interface Ipc {
   loadProfile(name: string): Promise<void>;
   saveProfileAs(name: string): Promise<void>;
   deleteProfile(name: string): Promise<void>;
-  getNotifications(): Promise<boolean>;
-  /** Warning tone when the microphones are muted / go live. */
-  getMicTone(): Promise<boolean>;
-  setMicTone(on: boolean): Promise<void>;
-  /** Look of the window (lib/themes.ts); unknown ids fall back to "standard". */
-  getTheme(): Promise<string>;
-  setTheme(theme: string): Promise<void>;
-  /** Show the channel selectors / Mono/Stereo/Error badges in strip headers. */
-  /** Same app assignments in every profile, instead of each profile's own. */
-  getSharedAppRules(): Promise<boolean>;
-  setSharedAppRules(on: boolean): Promise<void>;
-  getChannelSelectors(): Promise<boolean>;
-  setChannelSelectors(on: boolean): Promise<void>;
+  getUiSettings(): Promise<UiSettings>;
+  /** Change one setting. Answered by `onUiSettings`, here and on every phone. */
+  setUiSetting(change: SettingChange): Promise<void>;
+  onUiSettings(cb: (s: UiSettings) => void): () => void;
   /** The active profile's main output for the volume keys (null = the desktop's default). */
   setVolumeDevice(node: string | null): Promise<void>;
-  setNotifications(on: boolean): Promise<void>;
   /** Absolute path of the app binary, for `<exe> ctl …` shortcut commands. */
   getExePath(): Promise<string>;
   addStrip(kind: StripKind): Promise<void>;
@@ -138,8 +148,6 @@ export interface Ipc {
   getRemote(): Promise<RemoteInfo>;
   setRemote(enabled: boolean): Promise<RemoteInfo>;
   newRemoteKey(): Promise<RemoteInfo>;
-  getAutostart(): Promise<boolean>;
-  setAutostart(on: boolean): Promise<void>;
   /** Subscribe to meter frames; returns unsubscribe. */
   onMeters(cb: (frame: MeterFrame) => void): () => void;
   /** Backend-initiated state changes (device hotplug, external volume change…). */
@@ -152,7 +160,7 @@ export const IS_TAURI = "__TAURI_INTERNALS__" in window;
 export const IS_MOCK = !!import.meta.env.VITE_MOCK || !IS_TAURI;
 
 /** TS `null` side → the Rust CH_NULL sentinel (u32::MAX). */
-function toWire(channels: ChannelPair | undefined): [number, number] | null {
+export function toWire(channels: ChannelPair | undefined): [number, number] | null {
   if (channels == null) return null;
   return [channels[0] ?? CH_NULL, channels[1] ?? CH_NULL];
 }
@@ -168,6 +176,7 @@ function tauriIpc(): Ipc {
     getState: () => invoke("get_state"),
     setGain: (target, db) => invoke("set_gain", { target, db: gainToWire(db) }),
     setMute: (target, mute) => invoke("set_mute", { target, mute }),
+    setMicsMute: (mute) => invoke("set_mics_mute", { mute }),
     setSolo: (stripId, solo) => invoke("set_solo", { stripId, solo }),
     setRoute: (stripId, bus, on) => invoke("set_route", { stripId, bus, on }),
     setGateParams: (stripId, params) => invoke("set_gate_params", { stripId, params }),
@@ -183,17 +192,13 @@ function tauriIpc(): Ipc {
     loadProfile: (name) => invoke("load_profile", { name }),
     saveProfileAs: (name) => invoke("save_profile_as", { name }),
     deleteProfile: (name) => invoke("delete_profile", { name }),
-    getNotifications: () => invoke("get_notifications"),
-    getMicTone: () => invoke("get_mic_tone"),
-    setMicTone: (on) => invoke("set_mic_tone", { on }),
-    getTheme: () => invoke("get_theme"),
-    setTheme: (theme) => invoke("set_theme", { theme }),
-    getSharedAppRules: () => invoke("get_shared_app_rules"),
-    setSharedAppRules: (on) => invoke("set_shared_app_rules", { on }),
-    getChannelSelectors: () => invoke("get_channel_selectors"),
-    setChannelSelectors: (on) => invoke("set_channel_selectors", { on }),
+    getUiSettings: () => invoke("get_ui_settings"),
+    setUiSetting: (setting) => invoke("set_ui_setting", { setting }),
+    onUiSettings: (cb) => {
+      const un = event.then((e) => e.listen<UiSettings>("settings_changed", (ev) => cb(ev.payload)));
+      return () => void un.then((f) => f());
+    },
     setVolumeDevice: (node) => invoke("set_volume_device", { node }),
-    setNotifications: (on) => invoke("set_notifications", { on }),
     getExePath: () => invoke("get_exe_path"),
     addStrip: (kind) => invoke("add_strip", { kind }),
     removeStrip: (stripId) => invoke("remove_strip", { stripId }),
@@ -233,8 +238,6 @@ function tauriIpc(): Ipc {
     getRemote: () => invoke("get_remote"),
     setRemote: (enabled) => invoke("set_remote", { enabled }),
     newRemoteKey: () => invoke("new_remote_key"),
-    getAutostart: () => invoke("get_autostart"),
-    setAutostart: (on) => invoke("set_autostart", { on }),
     onMeters: (cb) => {
       const un = event.then((e) => e.listen<MeterFrame>("meters", (ev) => cb(ev.payload)));
       return () => void un.then((f) => f());
@@ -250,4 +253,5 @@ function tauriIpc(): Ipc {
   };
 }
 
-export const ipc: Ipc = IS_MOCK ? mockIpc : tauriIpc();
+/** The phone page is a build of its own (vite.phone.config.ts). */
+export const ipc: Ipc = import.meta.env.VITE_PHONE ? phoneIpc() : IS_MOCK ? mockIpc : tauriIpc();

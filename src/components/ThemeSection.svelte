@@ -12,7 +12,7 @@
       role="radio"
       aria-checked={ui.theme === t.id}
       title={t.hint}
-      onclick={() => ui.pickTheme(t.id)}
+      onclick={() => ui.set({ theme: t.id })}
     >
       <span class="preview" style:background={t.preview.bg}>
         {#each t.preview.bars as color, i}

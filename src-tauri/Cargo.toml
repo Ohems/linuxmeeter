@@ -33,4 +33,5 @@ axum = { version = "0.8", features = ["ws"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 getrandom = "0.3"
 libc = "0.2"
-tokio = { version = "1", features = ["sync", "net", "rt", "macros", "signal"] }
+tokio = { version = "1", features = ["sync", "net", "rt", "macros", "signal", "time"] }
+mdns-sd = "0.23"

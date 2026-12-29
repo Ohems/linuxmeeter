@@ -9,9 +9,6 @@
   import ThemeSection from "./ThemeSection.svelte";
   import ClockSection from "./ClockSection.svelte";
 
-  let notifications = $state(true);
-  let micTone = $state(true);
-  let channelSelectors = $derived(ui.channelSelectors);
   let exe = $state("linuxmeeter");
   let copied = $state<string | null>(null);
   let available = $state(true);
@@ -25,32 +22,14 @@
 
   onMount(() => {
     void (async () => {
-      notifications = await ipc.getNotifications();
-      micTone = await ipc.getMicTone();
       exe = await ipc.getExePath();
       await loadShortcuts();
     })();
     return ipc.onShortcutsChanged(() => void loadShortcuts());
   });
 
-  function toggleMicTone() {
-    micTone = !micTone;
-    void ipc.setMicTone(micTone);
-  }
-
-  function toggleChannelSelectors() {
-    ui.channelSelectors = !ui.channelSelectors;
-    void ipc.setChannelSelectors(ui.channelSelectors);
-  }
-
-  function toggleSharedAppRules() {
-    ui.sharedAppRules = !ui.sharedAppRules;
-    void ipc.setSharedAppRules(ui.sharedAppRules);
-  }
-
-  function toggleNotifications() {
-    notifications = !notifications;
-    void ipc.setNotifications(notifications);
+  function toggle(key: "notifications" | "micTone" | "channelSelectors" | "sharedAppRules") {
+    ui.set({ [key]: !ui.settings[key] });
   }
 
   /** Bind keys to a ctl action; the backend frees the keys from any other action. */
@@ -122,13 +101,7 @@
       if (names) {
         backupMsg = { text: `Restored ${names.length} profile${names.length === 1 ? "" : "s"}: ${names.join(", ")}` };
         await loadShortcuts();
-        notifications = await ipc.getNotifications();
-        micTone = await ipc.getMicTone();
-        restores++;
-        ui.channelSelectors = await ipc.getChannelSelectors();
-        ui.sharedAppRules = await ipc.getSharedAppRules();
-        await ui.loadTheme();
-        await ipc.setTheme(ui.theme); // tells the engine too
+        restores++; // the settings themselves arrive through `ui`
       }
     } catch (e) {
       backupMsg = { text: String(e), error: true };
@@ -164,8 +137,8 @@
         <div class="label">Desktop notifications</div>
         <div class="hint">Profile switches and shortcut actions, also while the window is hidden.</div>
       </div>
-      <button class="toggle" class:active={notifications} aria-pressed={notifications} onclick={toggleNotifications}>
-        {notifications ? "ON" : "OFF"}
+      <button class="toggle" class:active={ui.settings.notifications} aria-pressed={ui.settings.notifications} onclick={() => toggle("notifications")}>
+        {ui.settings.notifications ? "ON" : "OFF"}
       </button>
     </div>
 
@@ -174,8 +147,8 @@
         <div class="label">Microphone warning tone</div>
         <div class="hint">Two short notes on your speakers when the microphones are muted (falling) or go live (rising). Never sent into a virtual mic.</div>
       </div>
-      <button class="toggle" class:active={micTone} aria-pressed={micTone} onclick={toggleMicTone}>
-        {micTone ? "ON" : "OFF"}
+      <button class="toggle" class:active={ui.settings.micTone} aria-pressed={ui.settings.micTone} onclick={() => toggle("micTone")}>
+        {ui.settings.micTone ? "ON" : "OFF"}
       </button>
     </div>
 
@@ -184,8 +157,8 @@
         <div class="label">Channel selectors</div>
         <div class="hint">L:/R: channel buttons and the Mono/Stereo/Error badges in the strip headers.</div>
       </div>
-      <button class="toggle" class:active={channelSelectors} aria-pressed={channelSelectors} onclick={toggleChannelSelectors}>
-        {channelSelectors ? "ON" : "OFF"}
+      <button class="toggle" class:active={ui.settings.channelSelectors} aria-pressed={ui.settings.channelSelectors} onclick={() => toggle("channelSelectors")}>
+        {ui.settings.channelSelectors ? "ON" : "OFF"}
       </button>
     </div>
 
@@ -197,8 +170,8 @@
           the others as you switch to them. OFF: each profile has its own.
         </div>
       </div>
-      <button class="toggle" class:active={ui.sharedAppRules} aria-pressed={ui.sharedAppRules} onclick={toggleSharedAppRules}>
-        {ui.sharedAppRules ? "ON" : "OFF"}
+      <button class="toggle" class:active={ui.settings.sharedAppRules} aria-pressed={ui.settings.sharedAppRules} onclick={() => toggle("sharedAppRules")}>
+        {ui.settings.sharedAppRules ? "ON" : "OFF"}
       </button>
     </div>
 

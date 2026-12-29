@@ -46,6 +46,15 @@ const MAX_CLIENTS: usize = 8;
 /// The page only sends small JSON commands.
 const MAX_MESSAGE: usize = 4096;
 
+/// Stands in for the script of a page that is no longer served: fetches the
+/// page anew, under an address no cache has seen, and not in a loop.
+const LOAD_ANEW: &str = r#"var tried = /[?&]r=(\d+)/.exec(location.search);
+if (!tried || Date.now() - tried[1] > 20000) {
+  var key = /[?&]k=([^&]*)/.exec(location.search);
+  location.replace("/?k=" + (key ? key[1] : "") + "&r=" + Date.now());
+}
+"#;
+
 const SERVICE: &str = "_linuxmeeter._tcp.local.";
 /// Commands that emit no state are followed by one after this long.
 const REFRESH: Duration = Duration::from_millis(120);
@@ -203,6 +212,13 @@ impl Remote {
     /// The app is up: from here on the page can be served.
     pub fn set_host(&self, host: Box<dyn Host>) {
         let _ = self.inner.host.set(host);
+        // A phone that came back during the start has no settings yet and
+        // would miss that there is a newer page.
+        if self.clients() > 0 {
+            if let Some(host) = self.inner.host.get() {
+                self.publish_settings(host.settings());
+            }
+        }
     }
 
     pub fn clients(&self) -> usize {
@@ -679,6 +695,16 @@ async fn asset(
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             bytes,
+        )
+            .into_response(),
+        // The script of an earlier version: a phone kept that page.
+        None if plain && path.starts_with("phone-") && path.ends_with(".js") => (
+            [
+                (header::CONTENT_TYPE, "text/javascript"),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            LOAD_ANEW,
         )
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -1201,7 +1227,15 @@ mod tests {
                 .then(|| (path.as_bytes().to_vec(), "text/javascript".into()))
         }
         fn settings(&self) -> UiSettings {
-            unimplemented!()
+            UiSettings {
+                theme: "standard".into(),
+                notifications: false,
+                mic_tone: false,
+                shared_app_rules: false,
+                channel_selectors: false,
+                autostart: false,
+                version: "1".into(),
+            }
         }
         fn set(&self, _: Setting) {}
     }
@@ -1229,6 +1263,8 @@ mod tests {
         }
         assert!(get_path(port, "/manifest.webmanifest?k=key").contains("/?k=key"));
         assert!(get_path(port, "/assets/x.js").contains("200 OK"));
+        let old = get_path(port, "/assets/phone-0ld.js");
+        assert!(old.contains("200 OK") && old.contains("no-store") && old.contains("location.replace"), "{old}");
         for missing in ["/assets/../phone.html", "/assets/%2e%2e/phone.html", "/assets//x.js", "/index.html"] {
             assert!(get_path(port, missing).contains("404"), "{missing}");
         }
@@ -1266,6 +1302,32 @@ mod tests {
                 Err(e) => return e.kind() == std::io::ErrorKind::ConnectionReset,
             }
         }
+    }
+
+    /// REGRESSION: phones reconnect as soon as the port answers after an
+    /// update, before the page can be served. They were never told which page
+    /// is current and kept the old one.
+    #[test]
+    fn a_phone_that_is_early_still_hears_about_the_new_page() {
+        use std::io::Read;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let r = remote_with(AppState::default());
+        r.start(port, "key").unwrap();
+        let (status, mut phone) = open_ws(port, "key");
+        assert!(status.contains("101"), "{status}");
+        while r.clients() == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        r.set_host(Box::new(FakeHost));
+        let want = format!(r#""page":"{}""#, page_id(b"phone.html"));
+        let mut got = String::new();
+        let mut buf = [0u8; 4096];
+        while !got.contains(&want) {
+            let n = phone.read(&mut buf).expect("the settings arrive");
+            assert!(n > 0, "{got}");
+            got.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        r.stop();
     }
 
     /// REGRESSION: "new code" restarted the server on the same port, which

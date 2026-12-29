@@ -324,7 +324,8 @@ Ask `viewport` (`state/viewport.svelte.ts`) for the size, never `innerHeight`: i
 scrolling panel must run sideways, which is why `Knob` is a `Slider` on phones.
 `mixer.undo()` takes back local edits: a new setter in `mixer.svelte.ts` calls `#record` first.
 `remote.rs` writes an id into the served page and sends the current one with the settings; a page
-with another id reloads itself (`newerPage`). A page that hears nothing sends `ping`, then reconnects.
+with another id reloads itself (`newerPage`), always under a new address (`v=`, `r=`), because iPhones
+keep home screen pages alive for days. A script of an older page is answered with `LOAD_ANEW`. A page that hears nothing sends `ping`, then reconnects.
 Test old browsers with WebKitGTK 2.24, current ones with Playwright's Chromium.
 
 ### Updates, clock helper, volume keys, ctl

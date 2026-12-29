@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reloadPage } from "../lib/phoneIpc";
   import { BUS_IDS, isHardwareBus } from "../lib/types";
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
@@ -61,7 +62,7 @@
       <b>Screen always on:</b>
       {IOS ? "iPhone Settings → Display & Brightness → Auto-Lock → Never." : "set the screen timeout in the phone's display settings."}
     </p>
-    <button class="btn" onclick={() => location.reload()}>Reload this page</button>
+    <button class="btn" onclick={reloadPage}>Reload this page</button>
     {#if name}
       <button class="btn" onclick={() => openUnder(name!)}>Use the lasting address</button>
       <p>This phone finds the computer by name. Then the page still opens after the router gave the computer another address.</p>

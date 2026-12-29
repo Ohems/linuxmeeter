@@ -65,6 +65,11 @@ export function newerPage(mine: string | undefined, served: string | undefined, 
   return `/?k=${encodeURIComponent(query.get("k") ?? "")}&v=${served}`;
 }
 
+/** Load the page anew under an address no cache has seen. */
+export function reloadPage(): void {
+  location.replace(`/?k=${encodeURIComponent(pairingKey())}&v=${Date.now()}`);
+}
+
 /** Silent this long: ask for a sign of life. Meters normally come all the time. */
 const ASK_MS = 2500;
 /** Silent this long: the connection is dead, whatever the browser says. */

@@ -1,5 +1,10 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.20
+
+- Phone remote: a page saved on the home screen reliably gets the new version after an update. It could miss it
+  when the phone reconnected while linuxmeeter was still starting, or when the phone had kept an old copy.
+
 ## New in 0.6.19
 
 - **Undo on the phone.** UNDO takes back the changes made on this phone one by one (up to 50): faders, mutes, solo, routing, EQ, dynamics, devices, names. A whole drag is one step. Switching the profile starts over.

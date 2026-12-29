@@ -207,6 +207,22 @@ html[data-phone] .themes-section .hint {
 :root[data-theme="silver"][data-phone] .strip .head {
   margin-bottom: 0;
 }
+/* On its side, a phone needs the height for the faders: no screws. */
+@media (max-height: 519px) {
+  :root[data-theme="silver"][data-phone] .strip .head {
+    padding: 5px 2px 4px;
+  }
+  :root[data-theme="console"][data-phone] .strip {
+    padding: 7px 6px;
+    background: linear-gradient(#5b6b76, #4c5b65);
+  }
+  :root[data-theme="console"][data-phone] .busgroup .strip {
+    background: linear-gradient(#4a4f53, #3b4044);
+  }
+  :root[data-theme="console"][data-phone] .nrow {
+    padding: 0 4px;
+  }
+}
 :root[data-theme="phosphor"][data-phone] .rack .readout::after {
   content: "]";
 }

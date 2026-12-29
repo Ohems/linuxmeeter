@@ -1,5 +1,10 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.18
+
+- **Phone on its side: longer faders and level meters.** The VU meters of Console 78 and the spectrum of Silver 82 are left out there, because they took the height the faders need. Upright, and on taller screens, they stay.
+- **Channel names on the phone are no longer cut off so early.** Long names are set smaller, and on its side the bus number (A1, B1, …) sits on the EDIT button instead of in front of the name.
+
 ## New in 0.6.17
 
 - **The phone remote is now the whole mixer.** Besides faders and mutes, the phone has solo, routing, EQ (also the output EQ), gate, compressor, limiter, voice colour, devices, names, app routing, profiles, adding and removing channels, and the settings. It works upright and on its side.

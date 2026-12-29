@@ -68,4 +68,13 @@
   .busgroup {
     margin-left: 8px;
   }
+  /* A small phone on its side, with the browser's bars around the page. */
+  @media (max-height: 295px) {
+    .rack {
+      overflow-y: auto;
+    }
+    .slide {
+      min-height: 250px;
+    }
+  }
 </style>

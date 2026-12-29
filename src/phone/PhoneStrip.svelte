@@ -1,6 +1,7 @@
 <script lang="ts">
   /** One channel: what is needed all the time. Everything else is in its sheet
    *  (tap the name); an upright phone has room for the routes as well. */
+  import { innerHeight } from "svelte/reactivity/window";
   import type { BusState, MeterKey, StripState } from "../lib/types";
   import type { Target } from "../lib/ipc";
   import { mixer } from "../lib/state/mixer.svelte";
@@ -26,18 +27,48 @@
   const key: MeterKey = strip ? `s:${strip.id}` : `b:${bus!.id}`;
   // svelte-ignore state_referenced_locally
   const target: Target = strip ? { strip: strip.id } : { bus: bus!.id };
+  /** Low screens (a phone on its side) leave out what would shrink the fader:
+   *  the theme's VU meter or spectrum. The level meter shows the same signal. */
+  let tall = $derived((innerHeight.current ?? 0) >= 520);
   let processed = $derived(strip ? strip.eq.enabled || strip.gate.enabled || strip.comp.enabled : bus!.eq.enabled);
+
+  /** Set a long name smaller, down to 70 %, before it is cut off. */
+  function fit(el: HTMLElement, _name: string) {
+    let gone = false;
+    const size = () => {
+      if (gone) return;
+      el.style.fontSize = "";
+      const full = parseFloat(getComputedStyle(el).fontSize);
+      // Letters do not shrink evenly in every font, so measure each step.
+      for (let k = 0.95; k >= 0.69 && el.scrollWidth > el.clientWidth; k -= 0.05) {
+        el.style.fontSize = `${full * k}px`;
+      }
+    };
+    const watch = new ResizeObserver(size);
+    watch.observe(el);
+    // The theme's font may arrive later than its first text.
+    void document.fonts.ready.then(size);
+    document.fonts.addEventListener("loadingdone", size);
+    return {
+      update: size,
+      destroy() {
+        gone = true;
+        watch.disconnect();
+        document.fonts.removeEventListener("loadingdone", size);
+      },
+    };
+  }
 </script>
 
 <div class="strip" data-meter={key} style:--hue={hue} class:offline={!channel.online}>
   <button class="head" aria-label="{channel.label}: EQ, routing and more" onclick={onopen}>
     <span class="nrow">
-      {#if bus}<span class="busid">{bus.id}</span>{/if}
-      <span class="name">{channel.label}</span>
+      {#if bus && tall}<span class="busid">{bus.id}</span>{/if}
+      <span class="name" use:fit={channel.label}>{channel.label}</span>
     </span>
-    <span class="more" class:processed>{#if processed}<i></i>{/if}EDIT</span>
+    <span class="more" class:processed>{#if processed}<i></i>{/if}{#if bus && !tall}<b>{bus.id}</b>{/if}EDIT</span>
   </button>
-  <StripDisplay {key} />
+  {#if tall}<StripDisplay {key} />{/if}
   <div class="mf">
     <Meter {key} {hue} />
     <div class="ticks"><Scale /></div>
@@ -130,6 +161,10 @@
     margin-right: 5px;
     border-radius: 50%;
     background: var(--accent);
+  }
+  .more b {
+    margin-right: 6px;
+    color: var(--accent);
   }
   .more.processed {
     color: var(--accent);

@@ -317,7 +317,7 @@ It is for every phone and tablet, and iOS 12 (Safari 12.1) is the oldest it must
 `safari12` syntax target, a PostCSS step for `:is()` and flex `gap`, and `compat.ts` for
 missing browser features (Pointer Events, ResizeObserver, `replaceAll`, …). In shared
 components avoid what neither covers: `aspect-ratio`, `clamp()`, container queries,
-WebP. Slow old devices get 15 fps meters and no RGB glow (`LEGACY`); others lose nothing.
+WebP. Low screens (`tall` in `PhoneStrip`) leave out the VU meter and the spectrum. Slow old devices get 15 fps meters and no RGB glow (`LEGACY`); others lose nothing.
 Test old browsers with WebKitGTK 2.24, current ones with Playwright's Chromium.
 
 ### Updates, clock helper, volume keys, ctl

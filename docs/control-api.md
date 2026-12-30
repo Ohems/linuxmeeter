@@ -64,6 +64,9 @@ profile uses a subset). Use exactly one target field.
 | `set_route` | `strip`, `bus`, `on` | Set a routing connection |
 | `toggle_route` | `strip`, `bus` | Toggle the current routing connection |
 
+See [example exchanges](control-api-examples.md) for a captured request and
+response for every command, including error replies.
+
 Gains are clamped to the existing fader range, `-72..+12` dB. Relative gain and
 all toggles resolve on the single engine thread, so overlapping turns do not lose
 updates through stale client snapshots. Mute/solo/route changes follow the normal

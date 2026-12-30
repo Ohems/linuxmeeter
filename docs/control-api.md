@@ -50,15 +50,17 @@ unknown channels and non-finite input gains are rejected.
 
 Targets are either `{"strip": ID}` or `{"bus": "A1"}`. Bus IDs use the existing
 spelling (`A1`…`A4` for hardware outputs, `B1`…`B3` for virtual microphones; a
-profile uses a subset). Use exactly one target field.
+profile uses a subset). Use exactly one target field. `set_mute` and
+`toggle_mute` name the field `targets` and always take an array of such targets
+(even for one channel); every other operation takes a single `target`.
 
 | `op` | Other fields | Meaning |
 | --- | --- | --- |
 | `get_state` | none | Read the current engine state |
 | `set_gain` | `target`, `db` | Set gain in dB |
 | `adjust_gain` | `target`, `deltaDb` | Add a dB increment to current gain |
-| `set_mute` | `target`, `mute` | Set mute to a boolean |
-| `toggle_mute` | `target` | Toggle current mute |
+| `set_mute` | `targets`, `mute` | Set mute on one or more channels |
+| `toggle_mute` | `targets` | Toggle mute on one or more channels |
 | `set_solo` | `strip`, `solo` | Set a strip's solo flag |
 | `toggle_solo` | `strip` | Toggle a strip's current solo flag |
 | `set_route` | `strip`, `bus`, `on` | Set a routing connection |
@@ -66,6 +68,14 @@ profile uses a subset). Use exactly one target field.
 
 See [example exchanges](control-api-examples.md) for a captured request and
 response for every command, including error replies.
+
+`set_mute` sets every referenced channel to `mute`. `toggle_mute` resolves the
+whole list as one group on the engine thread: if any referenced channel is
+unmuted, all of them are muted; they are unmuted only when all of them were
+already muted. A channel listed more than once is only toggled once —
+duplicates are dropped by channel identity before resolving. An empty `targets`
+array is a silent no-op (`ok: true`, unchanged state). Unknown channels reject
+the whole request.
 
 Gains are clamped to the existing fader range, `-72..+12` dB. Relative gain and
 all toggles resolve on the single engine thread, so overlapping turns do not lose
@@ -98,7 +108,7 @@ python3 scripts/control-client.py
 
 # Replace 3 with a strip ID returned by get_state.
 python3 scripts/control-client.py '{"op":"adjust_gain","target":{"strip":3},"deltaDb":1}'
-python3 scripts/control-client.py '{"op":"set_mute","target":{"bus":"A1"},"mute":true}'
+python3 scripts/control-client.py '{"op":"set_mute","targets":[{"bus":"A1"}],"mute":true}'
 ```
 
 `scripts/control-client.py` also exposes `request(command, path=None, request_id=1)`

@@ -1581,6 +1581,33 @@ impl Engine {
                 }
                 self.send_state();
             }
+            EngineCommand::SetMuteMany { targets, mute } => {
+                let mut strips_touched = false;
+                let mut buses_touched: Vec<BusId> = Vec::new();
+                for target in &targets {
+                    match target {
+                        Target::Strip { strip } => {
+                            if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == *strip) {
+                                s.mute = mute;
+                                strips_touched = true;
+                            }
+                        }
+                        Target::Bus { bus } => {
+                            if let Some(b) = self.app.buses.iter_mut().find(|b| b.id == *bus) {
+                                b.mute = mute;
+                                buses_touched.push(*bus);
+                            }
+                        }
+                    }
+                }
+                if strips_touched {
+                    self.apply_strip_mutes();
+                }
+                for bus in buses_touched {
+                    self.apply_bus_mute(bus);
+                }
+                self.send_state();
+            }
             EngineCommand::SetSolo { strip, solo } => {
                 if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
                     s.solo = solo;

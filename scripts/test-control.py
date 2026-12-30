@@ -66,8 +66,8 @@ def main():
         bus = state['buses'][0]['id']
         target = {'strip': strip}
 
-        def channel(snapshot):
-            return next(s for s in snapshot['strips'] if s['id'] == strip)
+        def channel(snapshot, sid=None):
+            return next(s for s in snapshot['strips'] if s['id'] == (strip if sid is None else sid))
 
         send('set_gain', target=target, db=-20)
 
@@ -85,22 +85,46 @@ def main():
             assert time.monotonic() < deadline, 'No state event while metering is disabled'
             time.sleep(.02)
         passed.append('gain updates reach GUI subscribers with metering disabled')
-        assert channel(send('set_mute', target=target, mute=True))['mute']
-        assert not channel(send('toggle_mute', target=target))['mute']
+        assert channel(send('set_mute', targets=[target], mute=True))['mute']
+        assert not channel(send('toggle_mute', targets=[target]))['mute']
         assert channel(send('set_solo', strip=strip, solo=True))['solo']
         assert not channel(send('toggle_solo', strip=strip))['solo']
         assert channel(send('set_route', strip=strip, bus=bus, on=True))['routes'][bus]
         assert not channel(send('toggle_route', strip=strip, bus=bus))['routes'][bus]
         passed.append('absolute setters and toggles for mute, solo and routing')
+        # Multi-target mute: one request changes every referenced channel.
+        other = next(s for s in state['strips'] if s['kind'] == 'virtual' and s['id'] != strip)['id']
+        both = [{'strip': strip}, {'strip': other}]
+        snapshot = send('set_mute', targets=both, mute=True)
+        assert channel(snapshot)['mute'] and channel(snapshot, other)['mute']
+        # Aggregate toggle: any unmuted referenced channel mutes them all ...
+        send('set_mute', targets=[{'strip': other}], mute=False)
+        snapshot = send('toggle_mute', targets=both)
+        assert channel(snapshot)['mute'] and channel(snapshot, other)['mute']
+        # ... and only unmutes when all referenced channels were muted.
+        snapshot = send('toggle_mute', targets=both)
+        assert not channel(snapshot)['mute'] and not channel(snapshot, other)['mute']
+        # A channel listed twice is toggled once.
+        assert channel(send('toggle_mute', targets=[target, target]))['mute']
+        assert not channel(send('toggle_mute', targets=[target]))['mute']
+        # An empty list is a silent no-op.
+        before = send('get_state')
+        for command in [{'op': 'toggle_mute', 'targets': []},
+                        {'op': 'set_mute', 'targets': [], 'mute': True}]:
+            after = send(command['op'], **{k: v for k, v in command.items() if k != 'op'})
+            assert [s['mute'] for s in after['strips']] == [s['mute'] for s in before['strips']]
+            assert [b['mute'] for b in after['buses']] == [b['mute'] for b in before['buses']]
+        passed.append('multi-target mute: aggregate toggle, dedup, empty no-op')
         assert channel(send('set_gain', target=target, db=1000))['gainDb'] == 12
         assert channel(send('set_gain', target=target, db=-1000))['gainDb'] == -72
         snapshot = send('set_gain', target={'bus': bus}, db=-6)
         assert next(b for b in snapshot['buses'] if b['id'] == bus)['gainDb'] == -6
         passed.append('strip/bus gain controls and fader limits')
         for payload in [b'not json\n', b'{"id":1,"command":{"op":"shutdown"}}\n',
-                        b'{"id":1,"command":{"op":"get_state","unexpected":1}}\n']:
+                        b'{"id":1,"command":{"op":"get_state","unexpected":1}}\n',
+                        b'{"id":1,"command":{"op":"set_mute","target":{"strip":1},"mute":true}}\n']:
             assert not raw(payload)['ok']
-        for command in [{'op': 'toggle_mute', 'target': {'strip': 9999}},
+        for command in [{'op': 'toggle_mute', 'targets': [{'strip': 9999}]},
                         {'op': 'toggle_route', 'strip': 9999, 'bus': bus}]:
             try:
                 client.request(command, path)

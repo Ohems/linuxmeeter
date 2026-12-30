@@ -460,6 +460,13 @@ pub enum EngineCommand {
         target: Target,
         mute: bool,
     },
+    /// Set mute on any number of strips and buses in one batch (local control
+    /// API `set_mute`/`toggle_mute`): one apply pass and one `State` event for
+    /// the whole list. Targets are validated and deduplicated by the caller.
+    SetMuteMany {
+        targets: Vec<Target>,
+        mute: bool,
+    },
     SetSolo {
         strip: StripId,
         solo: bool,
@@ -718,10 +725,10 @@ pub enum ControlCommand {
         db: f32,
     },
     ToggleMute {
-        target: Target,
+        targets: Vec<Target>,
     },
     SetMute {
-        target: Target,
+        targets: Vec<Target>,
         mute: bool,
     },
     ToggleSolo {
@@ -782,6 +789,19 @@ impl ControlCommand {
                 db: value.clamp(-72.0, 12.0),
             }))
         };
+        // Validate every target against the live state and drop duplicates
+        // (a channel listed twice is only toggled once), preserving order.
+        let resolve_targets = |targets: &[Target]| -> Result<Vec<Target>, String> {
+            let mut out: Vec<Target> = Vec::with_capacity(targets.len());
+            for &t in targets {
+                target_state(t)?;
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+            Ok(out)
+        };
+        let target_muted = |t: Target| target_state(t).map(|(_, mute)| mute).unwrap_or(false);
         Ok(match *self {
             Self::GetState {} => None,
             Self::AdjustGain { target, delta_db } => {
@@ -794,13 +814,22 @@ impl ControlCommand {
                 return gain(target, old + delta_db);
             }
             Self::SetGain { target, db } => return gain(target, db),
-            Self::ToggleMute { target } => Some(EngineCommand::SetMute {
-                target,
-                mute: !target_state(target)?.1,
-            }),
-            Self::SetMute { target, mute } => {
-                target_state(target)?;
-                Some(EngineCommand::SetMute { target, mute })
+            Self::ToggleMute { ref targets } => {
+                let targets = resolve_targets(targets)?;
+                if targets.is_empty() {
+                    return Ok(None);
+                }
+                // Aggregate toggle: if any referenced channel is unmuted,
+                // mute them all; unmute only when all are already muted.
+                let mute = targets.iter().any(|&t| !target_muted(t));
+                Some(EngineCommand::SetMuteMany { targets, mute })
+            }
+            Self::SetMute { ref targets, mute } => {
+                let targets = resolve_targets(targets)?;
+                if targets.is_empty() {
+                    return Ok(None);
+                }
+                Some(EngineCommand::SetMuteMany { targets, mute })
             }
             Self::ToggleSolo { strip } => Some(EngineCommand::SetSolo {
                 strip,
@@ -908,10 +937,18 @@ mod control_tests {
     fn unknown_targets_are_errors_not_silent_success() {
         let state = state();
         assert!(ControlCommand::ToggleMute {
-            target: Target::Strip { strip: 999 }
+            targets: vec![Target::Strip { strip: 999 }]
         }
         .resolve(&state)
         .is_err());
+        // A list with one bad channel fails as a whole, naming the channel.
+        let err = ControlCommand::SetMute {
+            targets: vec![Target::Strip { strip: 7 }, Target::Strip { strip: 999 }],
+            mute: true,
+        }
+        .resolve(&state)
+        .unwrap_err();
+        assert_eq!(err, "unknown strip 999");
         assert!(ControlCommand::ToggleRoute {
             strip: 7,
             bus: BusId::B2
@@ -923,15 +960,89 @@ mod control_tests {
             .is_err());
     }
     #[test]
+    fn mute_lists_are_deduplicated_and_validated() {
+        let state = state();
+        let strip7 = Target::Strip { strip: 7 };
+        let bus_a1 = Target::Bus { bus: BusId::A1 };
+        let resolved = (ControlCommand::SetMute {
+            targets: vec![strip7, strip7, bus_a1, bus_a1],
+            mute: true,
+        })
+        .resolve(&state)
+        .unwrap();
+        match resolved {
+            Some(EngineCommand::SetMuteMany { targets, mute }) => {
+                assert_eq!(targets, vec![strip7, bus_a1]);
+                assert!(mute);
+            }
+            other => panic!("wrong command: {other:?}"),
+        }
+    }
+    #[test]
+    fn toggle_mute_is_aggregate_over_the_referenced_channels() {
+        let strip7 = Target::Strip { strip: 7 };
+        let bus_a1 = Target::Bus { bus: BusId::A1 };
+        let resolved_mute = |state: &AppState, targets: Vec<Target>| {
+            let resolved = (ControlCommand::ToggleMute { targets })
+                .resolve(state)
+                .unwrap();
+            match resolved {
+                Some(EngineCommand::SetMuteMany { mute, .. }) => mute,
+                other => panic!("wrong command: {other:?}"),
+            }
+        };
+        // Any unmuted channel in the list mutes them all.
+        let base = state();
+        assert!(resolved_mute(&base, vec![strip7, bus_a1]));
+        // All muted -> unmute all.
+        let mut all_muted = state();
+        all_muted.strips[0].mute = true;
+        all_muted.buses[0].mute = true;
+        assert!(!resolved_mute(&all_muted, vec![strip7, bus_a1]));
+        // Mixed list: the unmuted one wins, everything is muted.
+        let mut mixed = state();
+        mixed.strips[0].mute = true;
+        assert!(resolved_mute(&mixed, vec![strip7, bus_a1]));
+        // A single-channel list behaves like the old per-target toggle.
+        assert!(resolved_mute(&base, vec![strip7]));
+        assert!(!resolved_mute(&all_muted, vec![strip7]));
+        // Duplicates are collapsed before resolving, so a channel listed
+        // twice is still only toggled once.
+        let resolved = (ControlCommand::ToggleMute {
+            targets: vec![strip7, strip7],
+        })
+        .resolve(&base)
+        .unwrap();
+        match resolved {
+            Some(EngineCommand::SetMuteMany { targets, mute }) => {
+                assert_eq!(targets, vec![strip7]);
+                assert!(mute);
+            }
+            other => panic!("wrong command: {other:?}"),
+        }
+        // An empty list is a silent no-op, not an error.
+        assert!(ControlCommand::ToggleMute { targets: vec![] }
+            .resolve(&base)
+            .unwrap()
+            .is_none());
+        assert!(ControlCommand::SetMute {
+            targets: vec![],
+            mute: true
+        }
+        .resolve(&base)
+        .unwrap()
+        .is_none());
+    }
+    #[test]
     fn toggles_resolve_against_authoritative_state() {
         let state = state();
         assert!(matches!(
             ControlCommand::ToggleMute {
-                target: Target::Strip { strip: 7 }
+                targets: vec![Target::Strip { strip: 7 }]
             }
             .resolve(&state)
             .unwrap(),
-            Some(EngineCommand::SetMute { mute: true, .. })
+            Some(EngineCommand::SetMuteMany { mute: true, .. })
         ));
         assert!(matches!(
             ControlCommand::ToggleRoute {
@@ -958,6 +1069,31 @@ mod control_tests {
                 .is_err()
         );
         assert!(serde_json::from_str::<Target>(r#"{"strip":7,"bus":"A1"}"#).is_err());
+        // Mute ops take a targets array, even for a single channel.
+        let request: ControlRequest = serde_json::from_str(
+            r#"{"id":4,"command":{"op":"set_mute","targets":[{"strip":7},{"bus":"A1"}],"mute":true}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request.command,
+            ControlCommand::SetMute { mute: true, .. }
+        ));
+        let request: ControlRequest =
+            serde_json::from_str(r#"{"id":5,"command":{"op":"toggle_mute","targets":[]}}"#).unwrap();
+        assert!(matches!(request.command, ControlCommand::ToggleMute { .. }));
+        // The old single-target shape is rejected, not silently misread.
+        assert!(
+            serde_json::from_str::<ControlRequest>(
+                r#"{"id":6,"command":{"op":"set_mute","target":{"strip":7},"mute":true}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ControlRequest>(
+                r#"{"id":7,"command":{"op":"toggle_mute","target":{"strip":7}}}"#
+            )
+            .is_err()
+        );
     }
     #[test]
     fn extra_fields_are_rejected_including_for_get_state() {

@@ -1,0 +1,98 @@
+/* The mixer under the screen saver (Saver.svelte), in every theme. */
+
+/* ---- focus: faders and meters stay, the rest steps back ---- */
+html[data-saver="focus"] :is(.topbar, .head, .display, .ticks, .readout, .msbtn, .rbtn) {
+  opacity: 0.5;
+  transition: opacity 2s;
+}
+html[data-saver="focus"] .topbar {
+  opacity: 0.3;
+}
+html[data-saver="focus"] .rack .readout {
+  opacity: 0.6;
+}
+html[data-saver="focus"] .rack :is(.msbtn, .rbtn) {
+  opacity: 0.4;
+}
+html[data-saver="focus"] .rack :is(.msbtn, .rbtn).active {
+  opacity: 0.8;
+}
+/* An inset shadow lies on an element's background and under what it holds, so
+   this darkens the panels of any theme. */
+html[data-saver="focus"] .rack :is(.strip, .slide) {
+  box-shadow: inset 0 0 0 999px rgba(0, 0, 0, 0.55) !important;
+  transition: box-shadow 2s;
+}
+html[data-saver="focus"] .slide > canvas {
+  opacity: 0.45;
+}
+
+/* ---- standby: black; only names, faders, levels and values give light, in the
+   theme's accent colour ---- */
+html[data-saver="standby"] :is(body, .rack, .slide, .strip, .nrow, .head, .track, .handle, .msbtn, .name) {
+  background: none !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+html[data-saver="standby"] {
+  background: #000;
+}
+html[data-saver="standby"]
+  :is(.topbar, .more, .display, .ticks, .upright, .undone, .msbtn, .slide > canvas, .meter > canvas) {
+  visibility: hidden;
+}
+html[data-saver="standby"] .busid {
+  display: none;
+}
+html[data-saver="standby"] .strip :is(.name, .readout) {
+  font-family: var(--ui) !important;
+  font-weight: 500 !important;
+  color: var(--accent) !important;
+  text-shadow: 0 0 8px var(--accent);
+}
+html[data-saver="standby"] .strip .name {
+  overflow: visible;
+  text-align: center;
+}
+html[data-saver="standby"] .strip .readout {
+  font-size: 15px !important;
+}
+html[data-saver="standby"] .fader .track {
+  width: 2px;
+  border: 0 !important;
+  border-radius: 1px;
+  opacity: 0.3;
+  background: var(--accent) !important;
+}
+html[data-saver="standby"] .fader .handle::after {
+  content: "";
+  display: block !important;
+  left: 2px !important;
+  right: 2px !important;
+  top: 50%;
+  height: 4px !important;
+  border-radius: 2px;
+  background: var(--accent) !important;
+  box-shadow: 0 0 8px var(--accent);
+}
+/* Mute and solo show only where they are on. */
+html[data-saver="standby"] .rack .msbtn::before {
+  display: none;
+}
+html[data-saver="standby"] .rack .msbtn.active {
+  visibility: visible;
+  outline: 0 !important;
+  border-radius: 5px;
+  color: #000 !important;
+  background: var(--mute) !important;
+}
+html[data-saver="standby"] .rack .msbtn.s.active {
+  background: var(--solo) !important;
+}
+html[data-saver="standby"] .lost {
+  color: var(--mute);
+  background: none;
+}
+html[data-saver="standby"] .loading {
+  background: none;
+}

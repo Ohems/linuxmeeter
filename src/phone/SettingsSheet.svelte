@@ -6,6 +6,8 @@
   import ThemeSection from "../components/ThemeSection.svelte";
   import { FROM_HOME_SCREEN, IOS, openUnder } from "./address";
   import RemoveButton from "./RemoveButton.svelte";
+  import { DELAYS, LIGHTS, type Look } from "../lib/utils/saver";
+  import { saver } from "./saver.svelte";
   import Section from "./Section.svelte";
   import Sheet from "./Sheet.svelte";
 
@@ -25,6 +27,19 @@
     ["sharedAppRules", "Same app routing in all profiles"],
     ["autostart", "Start linuxmeeter at login"],
   ] as const;
+
+  const SAVERS: [Look, string][] = [
+    ["standby", "Standby"],
+    ["focus", "Focus"],
+    ["shade", "Shadow"],
+  ];
+  const SAVER_HINT: Record<Look, string> = {
+    standby: "Black. Only the clock, names, faders, levels and values glow.",
+    focus: "Faders and levels stay bright, everything else steps back.",
+    shade: "Almost full brightness, with a soft shadow that wanders across in five minutes.",
+  };
+
+  const LIGHT_NAMES = ["Dark", "Medium", "Bright"];
 
   let draft = $state("");
   let taken = $derived(mixer.profiles.includes(draft.trim()));
@@ -67,6 +82,44 @@
       <button class="btn" onclick={() => openUnder(name!)}>Use the lasting address</button>
       <p>This phone finds the computer by name. Then the page still opens after the router gave the computer another address.</p>
     {/if}
+  </Section>
+
+  <Section title="Screen saver (this phone)">
+    {@render toggle("Protect the screen from burn-in", saver.settings.on, () => saver.set({ on: !saver.settings.on }))}
+    <div class="looks">
+      {#each SAVERS as [look, label] (look)}
+        <button
+          class="big"
+          class:active={saver.settings.look === look}
+          aria-pressed={saver.settings.look === look}
+          onclick={() => saver.set({ look })}><span>{label}</span></button
+        >
+      {/each}
+    </div>
+    <p>{SAVER_HINT[saver.settings.look]} The picture also moves by a pixel or two every minute.</p>
+    {#if saver.settings.look === "standby"}
+      <div class="looks">
+        {#each LIGHTS as light, i (light)}
+          <button
+            class="big"
+            class:active={saver.settings.light === light}
+            aria-pressed={saver.settings.light === light}
+            onclick={() => saver.set({ light })}><span>{LIGHT_NAMES[i]}</span></button
+          >
+        {/each}
+      </div>
+    {/if}
+    <select
+      class="field"
+      aria-label="Screen saver starts after"
+      value={saver.settings.delay}
+      onchange={(e) => saver.set({ delay: Number(e.currentTarget.value) })}
+    >
+      {#each DELAYS as s (s)}
+        <option value={s}>after {s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : `${s / 60} minutes`} without a touch</option>
+      {/each}
+    </select>
+    <p class="after">The first tap only wakes the screen and moves nothing. The moon in the bar switches the saver on and off.</p>
   </Section>
 
   <Section title="Computer">
@@ -132,6 +185,19 @@
   .btn + p {
     margin-top: 6px;
     font-size: 12px;
+  }
+  .looks {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-gap: 8px;
+    margin: 10px 0 8px;
+  }
+  .looks .big {
+    justify-content: center;
+    padding: 0 4px;
+  }
+  .after {
+    margin-top: 8px;
   }
   .line {
     width: 100%;

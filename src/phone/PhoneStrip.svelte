@@ -5,6 +5,8 @@
   import type { Target } from "../lib/ipc";
   import { viewport } from "../lib/state/viewport.svelte";
   import { mixer } from "../lib/state/mixer.svelte";
+  import GlowMeter from "./GlowMeter.svelte";
+  import { saver } from "./saver.svelte";
   import Meter from "../components/Meter.svelte";
   import StripDisplay from "../components/StripDisplay.svelte";
   import Scale from "../components/Scale.svelte";
@@ -70,7 +72,10 @@
   </button>
   {#if tall}<StripDisplay {key} />{/if}
   <div class="mf">
-    <Meter {key} {hue} />
+    <div class="level">
+      <Meter {key} {hue} />
+      {#if saver.standby}<GlowMeter {key} />{/if}
+    </div>
     <div class="ticks"><Scale /></div>
     <Fader
       value={channel.gainDb}
@@ -175,6 +180,11 @@
     display: flex;
     justify-content: center;
     padding: 8px 0;
+  }
+  .level {
+    position: relative;
+    flex: none;
+    height: 100%;
   }
   .mf :global(.fader) {
     margin-left: 5px;

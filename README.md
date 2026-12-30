@@ -112,7 +112,8 @@ from source (below).
   live meters and the theme of the window. Faders, mute, solo, routing, EQ,
   dynamics, limiter, devices, app routing, profiles and settings all work from
   there. Add the page to the home screen and it opens without an address bar and
-  stays paired. No app; runs in current phone browsers and back to iOS 12. Only
+  stays paired. An optional screen saver protects OLED screens from burn-in while
+  the faders stay in view. No app; runs in current phone browsers and back to iOS 12. Only
   devices on your network with the code's key connect. The connection is not
   encrypted, so others on the same network could read along (device, profile and
   program names); switch it on only in networks you trust

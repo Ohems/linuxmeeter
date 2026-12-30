@@ -326,6 +326,9 @@ scrolling panel must run sideways, which is why `Knob` is a `Slider` on phones.
 `remote.rs` writes an id into the served page and sends the current one with the settings; a page
 with another id reloads itself (`newerPage`), always under a new address (`v=`, `r=`), because iPhones
 keep home screen pages alive for days. A script of an older page is answered with `LOAD_ANEW`. A page that hears nothing sends `ping`, then reconnects.
+The screen saver (`saver.svelte.ts` state, `Saver.svelte` layers, `saver.css` looks by `<html data-saver>`, pure parts in
+`lib/utils/saver.ts`) is a setting of the phone (localStorage), not of the computer. `saver.css` must hide or restyle whatever a
+strip or theme adds, else it stays lit in standby. Browsers have no proximity sensor (iOS, Chrome).
 Test old browsers with WebKitGTK 2.24, current ones with Playwright's Chromium.
 
 ### Updates, clock helper, volume keys, ctl

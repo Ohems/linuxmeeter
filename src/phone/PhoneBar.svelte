@@ -1,6 +1,7 @@
 <script lang="ts">
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
+  import { saver } from "./saver.svelte";
   import { FROM_HOME_SCREEN } from "./address";
 
   let mics = $derived(mixer.strips.filter((s) => s.kind === "hardware"));
@@ -55,6 +56,17 @@
       </svg>
     </button>
   {/if}
+  <button
+    class="toggle icon moon"
+    class:active={saver.settings.on}
+    aria-label="Screen saver"
+    aria-pressed={saver.settings.on}
+    onclick={() => saver.toggle()}
+  >
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+      <path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3z" stroke-linejoin="round" />
+    </svg>
+  </button>
   <button class="toggle icon" aria-label="Settings" onclick={() => (ui.settingsOpen = true)}>
     <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25">
       <circle cx="8" cy="8" r="2.2" />
@@ -117,6 +129,16 @@
     .icon {
       padding: 0;
     }
+  }
+  /* The narrowest phones find it in the settings. */
+  @media (max-width: 350px) {
+    .moon {
+      display: none;
+    }
+  }
+  .moon.active {
+    color: var(--accent);
+    border-color: var(--accent);
   }
   .undone {
     position: fixed;

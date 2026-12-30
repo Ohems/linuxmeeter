@@ -11,6 +11,7 @@
   import PhoneRack from "./PhoneRack.svelte";
   import ChannelSheet from "./ChannelSheet.svelte";
   import AppsSheet from "./AppsSheet.svelte";
+  import Saver from "./Saver.svelte";
   import SettingsSheet from "./SettingsSheet.svelte";
   import { LEGACY } from "./compat";
   import { FROM_HOME_SCREEN, IOS, linkManifest, openUnder, reachable } from "./address";
@@ -62,6 +63,8 @@
   {:else}
     <main class="loading">connecting…</main>
   {/if}
+  <!-- In here for the theme's font. -->
+  <Saver covered={!!(strip || bus || eqStrip || eqBus || dynStrip) || ui.settingsOpen || ui.appsOpen} />
 </div>
 <!-- Drawn with the theme's colours when they open, so a new theme rebuilds them. -->
 {#key ui.theme}

@@ -1,0 +1,14 @@
+[package]
+name = "lm-denoise"
+description = "RNNoise noise suppression as a LADSPA plugin for the strips' filter-chains"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# liblm_denoise.so, the plugin PipeWire loads. Nothing links to it, so it is
+# built on its own: `cargo build -p lm-denoise` (the Makefile and Tauri do).
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nnnoiseless = { version = "0.5.2", default-features = false }

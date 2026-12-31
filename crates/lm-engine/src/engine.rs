@@ -24,7 +24,7 @@ use pipewire::node::Node;
 use pipewire::proxy::Listener as ProxyListener;
 use pipewire::types::ObjectType;
 
-use crate::filterchain::{bus_args, hardware_strip_args, virtual_strip_args, LoadedModule};
+use crate::filterchain::{bus_args, denoise_plugin, hardware_strip_args, virtual_strip_args, LoadedModule};
 use crate::links::{LinkManager, Route};
 use crate::meter::{MeterTap, SILENT_DB};
 use crate::params;
@@ -136,6 +136,9 @@ struct Engine {
     model: GraphModel,
     links: LinkManager,
     strip_modules: HashMap<StripId, LoadedModule>,
+    /// Path of the noise suppression plugin; None = strips go without
+    /// (`AppState.denoise_missing`).
+    denoise: Option<String>,
     bus_modules: HashMap<BusId, LoadedModule>,
     strip_taps: Vec<MeterTap>,
     bus_taps: Vec<MeterTap>,
@@ -478,6 +481,7 @@ impl Engine {
                 gain_db: 0.0,
                 mute: false,
                 solo: false,
+                denoise: false,
                 routes: routes(&[BusId::B1]),
                 gate: GateParams::default(),
                 comp: CompParams::default(),
@@ -500,6 +504,7 @@ impl Engine {
                 gain_db: 0.0,
                 mute: false,
                 solo: false,
+                denoise: false,
                 routes: routes(&on),
                 gate: GateParams::default(),
                 comp: CompParams::default(),
@@ -583,13 +588,25 @@ impl Engine {
     }
 
     fn load_strip_module(&mut self, strip: &StripState) {
-        let args = match (&strip.kind, &strip.hw_key) {
+        const MODULE: &str = "libpipewire-module-filter-chain";
+        let args = |denoise: Option<&str>| match (&strip.kind, &strip.hw_key) {
             // No target in the capture props: the engine links the device
             // (and channel pair) to `.cap` itself — see sync_pre_taps.
-            (StripKind::Hardware, Some(_)) => hardware_strip_args(&strip.node_base(), &strip.label),
-            _ => virtual_strip_args(&strip.node_base(), &strip.label, false),
+            (StripKind::Hardware, Some(_)) => hardware_strip_args(&strip.node_base(), &strip.label, denoise),
+            _ => virtual_strip_args(&strip.node_base(), &strip.label, denoise, false),
         };
-        match LoadedModule::load(&self.context, "libpipewire-module-filter-chain", &args) {
+        let mut loaded = LoadedModule::load(&self.context, MODULE, &args(self.denoise.as_deref()));
+        if let (Err(e), true) = (&loaded, self.denoise.is_some()) {
+            // A channel without noise suppression is better than none.
+            let why = e.to_string();
+            loaded = LoadedModule::load(&self.context, MODULE, &args(None));
+            if loaded.is_ok() {
+                tracing::warn!("noise suppression failed to load: {why}");
+                self.denoise = None;
+                self.app.denoise_missing = true;
+            }
+        }
+        match loaded {
             Ok(m) => {
                 self.strip_modules.insert(strip.id, m);
             }
@@ -1037,6 +1054,7 @@ impl Engine {
             gain_db: 0.0,
             mute: false,
             solo: false,
+            denoise: false,
             routes: routes(&on),
             gate: GateParams::default(),
             comp: CompParams::default(),
@@ -1436,6 +1454,13 @@ impl Engine {
         }
     }
 
+    fn apply_denoise(&self, strip: &StripState) {
+        if self.denoise.is_some() {
+            let pairs = [("denoise:enabled", strip.denoise as u32 as f32)];
+            self.set_props(&strip.control_node(), &params::filter_params(&pairs));
+        }
+    }
+
     fn apply_gate(&self, strip: &StripState) {
         let g = &strip.gate;
         let pairs: Vec<(&str, f32)> = vec![
@@ -1503,6 +1528,7 @@ impl Engine {
             .find(|s| s.control_node() == node_name)
         {
             self.apply_gain(Target::Strip { strip: s.id });
+            self.apply_denoise(s);
             self.apply_gate(s);
             self.apply_comp(s);
             self.apply_eq(s);
@@ -1613,6 +1639,15 @@ impl Engine {
                     s.solo = solo;
                 }
                 self.apply_strip_mutes();
+                self.send_state();
+            }
+            EngineCommand::SetDenoise { strip, on } => {
+                if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
+                    s.denoise = on;
+                }
+                if let Some(s) = self.app.strips.iter().find(|s| s.id == strip) {
+                    self.apply_denoise(s);
+                }
                 self.send_state();
             }
             EngineCommand::SetRoute { strip, bus, on } => {
@@ -2141,6 +2176,12 @@ fn session(
     let core = context.connect_rc(None)?;
     let registry = core.get_registry_rc()?;
 
+    let denoise = denoise_plugin();
+    if denoise.is_none() {
+        tracing::warn!("noise suppression plugin not found");
+    }
+    carry.app.denoise_missing = denoise.is_none();
+
     let engine = Rc::new(RefCell::new(Engine {
         context: context.clone(),
         core: core.clone(),
@@ -2149,6 +2190,7 @@ fn session(
         model: GraphModel::default(),
         links: LinkManager::default(),
         strip_modules: HashMap::new(),
+        denoise,
         bus_modules: HashMap::new(),
         strip_taps: Vec::new(),
         bus_taps: Vec::new(),

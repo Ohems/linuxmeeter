@@ -83,6 +83,7 @@ export interface Ipc {
   /** Mute or unmute every hardware input. */
   setMicsMute(mute: boolean): Promise<void>;
   setSolo(stripId: number, solo: boolean): Promise<void>;
+  setDenoise(stripId: number, on: boolean): Promise<void>;
   setRoute(stripId: number, bus: BusId, on: boolean): Promise<void>;
   setGateParams(stripId: number, params: GateParams): Promise<void>;
   setCompParams(stripId: number, params: CompParams): Promise<void>;
@@ -178,6 +179,7 @@ function tauriIpc(): Ipc {
     setMute: (target, mute) => invoke("set_mute", { target, mute }),
     setMicsMute: (mute) => invoke("set_mics_mute", { mute }),
     setSolo: (stripId, solo) => invoke("set_solo", { stripId, solo }),
+    setDenoise: (stripId, on) => invoke("set_denoise", { stripId, on }),
     setRoute: (stripId, bus, on) => invoke("set_route", { stripId, bus, on }),
     setGateParams: (stripId, params) => invoke("set_gate_params", { stripId, params }),
     setCompParams: (stripId, params) => invoke("set_comp_params", { stripId, params }),

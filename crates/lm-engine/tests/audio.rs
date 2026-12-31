@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lm_engine::filterchain::{bus_args, hardware_strip_args, virtual_strip_args, LoadedModule};
+use lm_engine::filterchain::{bus_args, denoise_plugin, hardware_strip_args, virtual_strip_args, LoadedModule};
 use lm_engine::links::LinkManager;
 use lm_engine::meter::{MeterAccum, MeterTap};
 use lm_engine::params;
@@ -302,6 +302,7 @@ struct Tone {
 }
 
 impl Tone {
+    /// A sine, or for a frequency of 0 the rumble of a fan.
     fn new(core: CoreRc, name: &str, freq: f32, amplitude: f32) -> Self {
         let props = properties! {
             *pipewire::keys::MEDIA_TYPE => "Audio",
@@ -312,6 +313,15 @@ impl Tone {
         };
         let stream = StreamRc::new(core, name, props).expect("tone stream");
 
+        let (mut seed, mut fan) = (1u32, [0.0f32; 2]);
+        let mut rumble = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            fan[0] += 0.03 * (seed as f32 / u32::MAX as f32 * 2.0 - 1.0 - fan[0]);
+            fan[1] += 0.03 * (fan[0] - fan[1]);
+            20.0 * fan[1]
+        };
         let step = 2.0 * std::f32::consts::PI * freq / RATE as f32;
         // user data = running phase, so the waveform is continuous across buffers
         let listener = stream
@@ -324,7 +334,7 @@ impl Tone {
                 let Some(slice) = data.data() else { return };
                 let frames = slice.len() / STRIDE;
                 for f in 0..frames {
-                    let v = amplitude * phase.sin();
+                    let v = amplitude * if freq == 0.0 { rumble() } else { phase.sin() };
                     *phase += step;
                     if *phase > std::f32::consts::TAU {
                         *phase -= std::f32::consts::TAU;
@@ -385,6 +395,7 @@ fn strip(id: u32) -> StripState {
         gain_db: 0.0,
         mute: false,
         solo: false,
+        denoise: false,
         routes: Default::default(),
         gate: Default::default(),
         comp: Default::default(),
@@ -416,20 +427,24 @@ fn make_transparent(rig: &Rig, control_node: &str) {
     rig.set_props(control_node, &params::mute(false));
 }
 
-/// Build the production signal path: tone -> strip (gate/comp/eq) -> A1
+/// Build the production signal path: tone (see [`Tone::new`]) -> strip (gate/comp/eq) -> A1
 /// (limiter) -> null sink, with meter taps on the strip and bus outputs.
 fn full_chain(amplitude: f32) -> (Rig, Arc<MeterAccum>, Arc<MeterAccum>, StripState, BusState) {
+    full_chain_with(1000.0, amplitude)
+}
+
+fn full_chain_with(freq: f32, amplitude: f32) -> (Rig, Arc<MeterAccum>, Arc<MeterAccum>, StripState, BusState) {
     let mut rig = Rig::new();
     let s = strip(1);
     let b = bus_a1();
 
     rig.want_control(&s.control_node());
     rig.want_control(&b.in_node());
-    rig.load(&virtual_strip_args(&s.node_base(), &s.label, false));
+    rig.load(&virtual_strip_args(&s.node_base(), &s.label, denoise_plugin().as_deref(), false));
     rig.load(&bus_args(&b.node_base(), &b.label, b.target_hw_key.as_deref()));
     rig.settle(400);
 
-    rig.tone("lm.test.tone", 1000.0, amplitude);
+    rig.tone("lm.test.tone", freq, amplitude);
     rig.settle(200);
 
     rig.route("lm.test.tone", &s.node_base(), true);
@@ -460,7 +475,7 @@ fn strip_module_appears_and_vanishes() {
 
     assert!(!rig.node_exists(&s.node_base()), "graph must start clean");
 
-    rig.load(&virtual_strip_args(&s.node_base(), &s.label, false));
+    rig.load(&virtual_strip_args(&s.node_base(), &s.label, denoise_plugin().as_deref(), false));
     rig.settle(400);
 
     assert!(rig.node_exists(&s.node_base()), "strip sink did not appear");
@@ -517,7 +532,7 @@ fn routing_matrix_creates_and_destroys_links() {
     let s = strip(1);
     let b = bus_a1();
 
-    rig.load(&virtual_strip_args(&s.node_base(), &s.label, false));
+    rig.load(&virtual_strip_args(&s.node_base(), &s.label, denoise_plugin().as_deref(), false));
     rig.load(&bus_args(&b.node_base(), &b.label, b.target_hw_key.as_deref()));
     rig.settle(500);
 
@@ -616,6 +631,65 @@ fn mute_silences_the_strip() {
     rig.settle(300);
     let unmuted = rig.measure(&bus_meter, 400)[0];
     assert!(unmuted > -20.0, "unmute did not restore audio (peak {unmuted} dBFS)");
+}
+
+/// Noise suppression takes a fan's rumble out, and only while it is on.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn noise_suppression_removes_noise_and_switches_off_again() {
+    assert!(denoise_plugin().is_some(), "build it first: cargo build -p lm-denoise");
+    let (rig, strip_meter, _bus, s, _b) = full_chain_with(0.0, 0.05);
+    let rms = |on: bool, wait: u64| {
+        let pairs = [("denoise:enabled", on as u32 as f32)];
+        rig.set_props(&s.control_node(), &params::filter_params(&pairs));
+        rig.settle(wait);
+        rig.measure(&strip_meter, 500)[2]
+    };
+    let before = rms(false, 300);
+    let on = rms(true, 2500);
+    let after = rms(false, 300);
+    assert!(before > -50.0, "no noise arrived ({before:.1} dBFS)");
+    assert!(on < before - 25.0, "noise only went from {before:.1} to {on:.1} dBFS");
+    assert!((after - before).abs() < 3.0, "{before:.1} dBFS before, {after:.1} after");
+}
+
+/// The engine relies on this to load the strip without the plugin instead.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn a_missing_noise_plugin_is_reported_at_once() {
+    let rig = Rig::new();
+    let load = |plugin| LoadedModule::load(
+        &rig.context, "libpipewire-module-filter-chain",
+        &virtual_strip_args("lm.strip.1", "Chat", plugin, false),
+    );
+    assert!(load(Some("/nowhere/liblm_denoise.so")).is_err());
+    assert!(load(None).is_ok());
+}
+
+/// The switch reaches the running strip through the engine and is saved.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn the_engine_switches_noise_suppression() {
+    use lm_protocol::EngineCommand;
+    clear_config();
+    let mut rig = Rig::new();
+    let mut e = RunningEngine::start();
+    assert!(!e.state.denoise_missing);
+    let s = e.state.strips.iter().find(|s| s.kind == StripKind::Virtual).expect("a virtual strip").clone();
+    rig.tone("lm.test.noise", 0.0, 0.05);
+    rig.route("lm.test.noise", &s.node_base(), true);
+    let meter = rig.tap("denoise", &s.out_node());
+    rig.settle(1000);
+    let before = rig.measure(&meter, 500)[2];
+    e.send(EngineCommand::SetDenoise { strip: s.id, on: true });
+    e.wait("the switch", |st| st.strips.iter().any(|x| x.id == s.id && x.denoise));
+    rig.settle(2500);
+    let on = rig.measure(&meter, 500)[2];
+    assert!(before > -50.0 && on < before - 25.0, "from {before:.1} to {on:.1} dBFS");
+    let name = e.state.profile_name.clone();
+    e.stop();
+    let saved = lm_engine::persist::load_profile(&name).expect("saved profile");
+    assert!(saved.strips.iter().any(|x| x.id == s.id && x.denoise));
 }
 
 /// The gate threshold is written as linear gain. A gate set well above the
@@ -801,7 +875,7 @@ fn hardware_strip_captures_the_selected_channel_pair() {
 
     // Hardware strip: targetless capture node, engine links the source to it.
     rig.want_control("lm.strip.hw1.cap");
-    rig.load(&hardware_strip_args("lm.strip.hw1", "Mic"));
+    rig.load(&hardware_strip_args("lm.strip.hw1", "Mic", denoise_plugin().as_deref()));
     rig.settle(400);
     let cap = "lm.strip.hw1.cap";
     assert!(rig.node_exists(cap), "capture node must exist");

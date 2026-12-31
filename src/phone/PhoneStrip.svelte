@@ -5,6 +5,7 @@
   import type { Target } from "../lib/ipc";
   import { viewport } from "../lib/state/viewport.svelte";
   import { mixer } from "../lib/state/mixer.svelte";
+  import { dynActive } from "../lib/utils/dynamics";
   import GlowMeter from "./GlowMeter.svelte";
   import { saver } from "./saver.svelte";
   import Meter from "../components/Meter.svelte";
@@ -32,7 +33,7 @@
   /** Low screens (a phone on its side) leave out what would shrink the fader:
    *  the theme's VU meter or spectrum. The level meter shows the same signal. */
   let tall = $derived(viewport.tall);
-  let processed = $derived(strip ? strip.eq.enabled || strip.gate.enabled || strip.comp.enabled : bus!.eq.enabled);
+  let processed = $derived(strip ? strip.eq.enabled || dynActive(strip) : bus!.eq.enabled);
 
   /** Set a long name smaller, down to 70 %, before it is cut off. */
   function fit(el: HTMLElement, _name: string) {

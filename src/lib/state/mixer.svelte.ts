@@ -32,6 +32,7 @@ class MixerStore {
   profiles = $state<string[]>([]);
   takeDefaultOutput = $state(false);
   volumeDevice = $state<string | null>(null);
+  denoiseMissing = $state(false);
   ready = $state(false);
   error = $state<string | null>(null);
 
@@ -128,6 +129,7 @@ class MixerStore {
     this.profiles = s.profiles ?? [s.profileName];
     this.takeDefaultOutput = s.takeDefaultOutput;
     this.volumeDevice = s.volumeDevice ?? null;
+    this.denoiseMissing = s.denoiseMissing ?? false;
     this.ready = true;
     this.error = null;
   }
@@ -225,6 +227,16 @@ class MixerStore {
       s.solo = solo;
     }
     void ipc.setSolo(stripId, solo);
+  }
+
+  setDenoise(stripId: number, on: boolean): void {
+    const s = this.strip(stripId);
+    if (s) {
+      const was = s.denoise;
+      this.#record({ strip: stripId }, "noise suppression", () => this.setDenoise(stripId, was));
+      s.denoise = on;
+    }
+    void ipc.setDenoise(stripId, on);
   }
 
   setRoute(stripId: number, bus: BusId, on: boolean): void {

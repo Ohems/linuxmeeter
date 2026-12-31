@@ -69,6 +69,8 @@ export interface StripState {
   gainDb: number;
   mute: boolean;
   solo: boolean;
+  /** Noise suppression (RNNoise). */
+  denoise: boolean;
   routes: Record<BusId, boolean>;
   gate: GateParams;
   comp: CompParams;
@@ -120,6 +122,8 @@ export interface AppState {
   takeDefaultOutput: boolean;
   /** The active profile's main output: what the volume keys control (null = the desktop's default). */
   volumeDevice?: string | null;
+  /** The noise suppression plugin could not be loaded. */
+  denoiseMissing?: boolean;
 }
 
 /** One batched meter update, ~30/s. Channel layout: [peakL, peakR, rmsL, rmsR] in dBFS. */

@@ -563,6 +563,7 @@ S   53      0      0    ---     ---   ---   ---     0                  bluez_mid
             gain_db: 0.0,
             mute: false,
             solo: false,
+            denoise: false,
             routes: Default::default(),
             gate: Default::default(),
             comp: Default::default(),

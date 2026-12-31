@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A VoiceMeeter-style virtual audio mixer for Linux: Tauri 2 shell + Svelte 5 frontend +
 a Rust PipeWire engine. Input strips (hardware capture or virtual sinks apps play into)
-run gate → comp → EQ, feed a routing matrix, and land on four buses (A1/A2 → hardware
+run noise suppression → gate → comp → EQ, feed a routing matrix, and land on four buses (A1/A2 → hardware
 sinks, B1/B2 → virtual microphones). DSP is the LSP LV2 plugins hosted inside
-`libpipewire-module-filter-chain`.
+`libpipewire-module-filter-chain`; the noise suppression is our own LADSPA plugin, hosted the same way.
 
 ## Commands
 
@@ -78,6 +78,7 @@ Three layers, each with a hard boundary:
   `EngineCommand`, `EngineEvent`, `MeterFrame`). No dependencies beyond serde.
 - **`crates/lm-engine`** — all PipeWire code. Deliberately Tauri-free so it runs headless
   under `examples/`.
+- **`crates/lm-denoise`** — RNNoise (`nnnoiseless`) as `liblm_denoise.so`, a LADSPA plugin.
 - **`src-tauri`** — thin shell: `#[tauri::command]` wrappers that forward to the engine,
   an event-pump thread, tray icon, autostart, close-to-tray.
 - **`src/`** — Svelte 5 (runes) frontend, vanilla CSS.
@@ -156,6 +157,19 @@ the capture-side node (`.cap` for hardware strips, the sink node itself for virt
 
 Every `lm.*` node sets `state.restore-props: false`; without it WirePlumber's
 restore-stream overwrites our volumes and mutes as nodes appear.
+
+### Noise suppression (`crates/lm-denoise`)
+
+The `denoise` node is always first in a strip's graph and switched by its `enabled` port
+(`StripState.denoise`, `SetDenoise`), so switching never reloads the module. Off, it copies the
+signal with no delay; on, it adds 20 ms (RNNoise's 10 ms frames, overlapped) and fades over after a
+100 ms warm-up. Graphs at 96/192 kHz are resampled inside, identical sides share one network.
+
+Nothing links to the library, so it is built separately (`cargo build -p lm-denoise`: `make denoise`,
+Tauri's before-commands) and installed to `../lib/linuxmeeter/`; `filterchain::denoise_plugin` finds
+it. If it is missing or PipeWire refuses it, `load_strip_module` loads the strip without it and sets
+`AppState.denoise_missing`, which the DYN panel shows. The gate display uses the pre-DSP tap, so with
+noise suppression on it shows more level than the gate gets.
 
 ### Metering
 

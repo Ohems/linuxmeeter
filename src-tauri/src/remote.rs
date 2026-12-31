@@ -67,6 +67,7 @@ enum ClientCmd {
     Mute { target: Target, mute: bool },
     Mics { mute: bool },
     Solo { strip: StripId, solo: bool },
+    Denoise { strip: StripId, on: bool },
     Route { strip: StripId, bus: BusId, on: bool },
     Gate { strip: StripId, params: GateParams },
     Comp { strip: StripId, params: CompParams },
@@ -900,6 +901,7 @@ fn engine_command(inner: &Inner, cmd: ClientCmd) -> Option<EngineCommand> {
         ClientCmd::Mute { target, mute } => EngineCommand::SetMute { target, mute },
         ClientCmd::Mics { mute } => EngineCommand::SetMicsMute { mute },
         ClientCmd::Solo { strip, solo } => EngineCommand::SetSolo { strip, solo },
+        ClientCmd::Denoise { strip, on } => EngineCommand::SetDenoise { strip, on },
         ClientCmd::Route { strip, bus, on } => EngineCommand::SetRoute { strip, bus, on },
         ClientCmd::Gate { strip, params } => EngineCommand::SetGateParams {
             strip,
@@ -1120,6 +1122,7 @@ mod tests {
         for json in [
             r#"{"cmd":"solo","strip":1,"solo":true}"#,
             r#"{"cmd":"route","strip":1,"bus":"A2","on":true}"#,
+            r#"{"cmd":"denoise","strip":1,"on":true}"#,
             r#"{"cmd":"gate","strip":1,"params":{"enabled":true,"thresholdDb":-40,"attackMs":20,"releaseMs":100,"holdMs":50}}"#,
             r#"{"cmd":"comp","strip":1,"params":{"enabled":true,"thresholdDb":-18,"ratio":4,"attackMs":20,"releaseMs":100,"makeupDb":0}}"#,
             &format!(r#"{{"cmd":"eq","strip":1,"params":{eq}}}"#),

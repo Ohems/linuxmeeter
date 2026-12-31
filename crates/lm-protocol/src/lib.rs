@@ -292,6 +292,10 @@ pub struct StripState {
     pub gain_db: f32,
     pub mute: bool,
     pub solo: bool,
+    /// Noise suppression (RNNoise), first in the chain. `default` for
+    /// profiles from before 0.6.23.
+    #[serde(default)]
+    pub denoise: bool,
     pub routes: BTreeMap<BusId, bool>,
     pub gate: GateParams,
     pub comp: CompParams,
@@ -409,6 +413,10 @@ pub struct AppState {
     /// headset wheel) control it. None = the desktop handles them as usual.
     #[serde(default)]
     pub volume_device: Option<String>,
+    /// The noise suppression plugin could not be loaded; the strips run
+    /// without it.
+    #[serde(default)]
+    pub denoise_missing: bool,
 }
 
 /// One batched meter update, ~30/s. Channel layout: [peakL, peakR, rmsL, rmsR]
@@ -479,6 +487,11 @@ pub enum EngineCommand {
     SetGateParams {
         strip: StripId,
         params: GateParams,
+    },
+    /// Noise suppression on a strip.
+    SetDenoise {
+        strip: StripId,
+        on: bool,
     },
     SetCompParams {
         strip: StripId,
@@ -867,6 +880,7 @@ mod control_tests {
                 gain_db: -12.0,
                 mute: false,
                 solo: false,
+                denoise: false,
                 routes: [(BusId::A1, true)].into(),
                 gate: GateParams::default(),
                 comp: CompParams::default(),
@@ -1125,6 +1139,7 @@ mod tests {
             gain_db: 0.0,
             mute: false,
             solo: false,
+            denoise: false,
             routes: BusId::ALL.iter().map(|b| (*b, false)).collect(),
             gate: GateParams::default(),
             comp: CompParams::default(),
@@ -1240,11 +1255,14 @@ mod tests {
             apps: vec![],
             take_default_output: true,
             volume_device: None,
+            denoise_missing: true,
         })
         .expect("serialize");
 
         assert!(json.get("profileName").is_some());
         assert!(json.get("takeDefaultOutput").is_some());
+        assert_eq!(json["denoiseMissing"], true);
+        assert_eq!(json["strips"][0]["denoise"], false);
         assert!(
             json.get("profile_name").is_none(),
             "snake_case would break the frontend"

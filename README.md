@@ -65,6 +65,8 @@ from source (below).
 
 ### Sound
 
+- **Noise suppression** — RNNoise on any input strip, one switch in the dynamics
+  panel: removes fans, hum and hiss behind a voice. Built in, no extra package
 - **Per-strip DSP** — gate, compressor (with transfer-curve editor), EQ and a
   VoiceMeeter-style **voice color** XY pad, all [LSP](https://lsp-plug.in)
   LV2 plugins inside PipeWire filter-chains; a limiter on every bus
@@ -142,7 +144,7 @@ from source (below).
 - **Backup** — export / import every profile and setting as one file
 - **Command line** — `linuxmeeter ctl` controls the running mixer:
   `toggle-mute`, `volume-up|down <channel> [percent]`, `toggle-mute-mics`,
-  `profile <name>`, `profile-next`, `rename`, `add-strip`, `add-bus`,
+  `toggle-denoise`, `profile <name>`, `profile-next`, `rename`, `add-strip`, `add-bus`,
   `export <file>`, `import <file>`, `list` … (`linuxmeeter ctl help`)
 
   ![Settings](docs/screenshot-settings.png)

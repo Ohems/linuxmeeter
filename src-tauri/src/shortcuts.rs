@@ -152,6 +152,7 @@ pub fn describe(action: &str) -> String {
     let (verb, target) = action.split_once(' ').unwrap_or((action, ""));
     let verb = match verb {
         "toggle-mute" => "Mute/unmute",
+        "toggle-denoise" => "Noise suppression",
         "volume-up" => "Volume up",
         "volume-down" => "Volume down",
         "toggle-mute-mics" => "Mute all microphones",

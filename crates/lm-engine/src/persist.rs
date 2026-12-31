@@ -224,6 +224,7 @@ mod tests {
             gain_db: -6.0,
             mute: false,
             solo: false,
+            denoise: false,
             routes: routes(&[BusId::A1]),
             gate: GateParams::default(),
             comp: Default::default(),

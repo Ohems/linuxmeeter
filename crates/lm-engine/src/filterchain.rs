@@ -110,8 +110,56 @@ const LV2_COMP: &str = "http://lsp-plug.in/plugins/lv2/compressor_stereo";
 const LV2_EQ: &str = "http://lsp-plug.in/plugins/lv2/para_equalizer_x16_stereo";
 const LV2_LIMITER: &str = "http://lsp-plug.in/plugins/lv2/limiter_stereo";
 
+/// Our own LADSPA plugin (crates/lm-denoise), as built and as installed.
+const DENOISE_LIB: &str = "liblm_denoise.so";
+
+/// Where the noise suppression plugin is: beside the program (a build), or in
+/// `../lib/linuxmeeter` (installed). None = not there, strips do without.
+pub fn denoise_plugin() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let mut places = vec![dir.join(DENOISE_LIB), dir.join("../lib/linuxmeeter").join(DENOISE_LIB)];
+    // Tests and examples run from somewhere below target/debug.
+    if cfg!(debug_assertions) {
+        places.extend(dir.ancestors().skip(1).take(5).map(|d| d.join(DENOISE_LIB)));
+    }
+    let found = places.into_iter().find_map(|p| p.canonicalize().ok())?;
+    Some(found.to_str()?.to_string())
+}
+
+/// A strip's DSP: (denoise →) gate → comp → EQ. `denoise` is the path of the
+/// plugin, which passes the signal through untouched until it is switched on.
+fn strip_graph(denoise: Option<&str>) -> serde_json::Value {
+    let mut nodes = vec![];
+    let mut links = vec![];
+    let mut input = "gate";
+    if let Some(path) = denoise {
+        nodes.push(json!({ "type": "ladspa", "name": "denoise", "plugin": path, "label": "denoise" }));
+        links.push(json!({ "output": "denoise:out_l", "input": "gate:in_l" }));
+        links.push(json!({ "output": "denoise:out_r", "input": "gate:in_r" }));
+        input = "denoise";
+    }
+    nodes.extend([
+        json!({ "type": "lv2", "name": "gate", "plugin": LV2_GATE }),
+        json!({ "type": "lv2", "name": "comp", "plugin": LV2_COMP }),
+        json!({ "type": "lv2", "name": "eq",   "plugin": LV2_EQ }),
+    ]);
+    links.extend([
+        json!({ "output": "gate:out_l", "input": "comp:in_l" }),
+        json!({ "output": "gate:out_r", "input": "comp:in_r" }),
+        json!({ "output": "comp:out_l", "input": "eq:in_l" }),
+        json!({ "output": "comp:out_r", "input": "eq:in_r" }),
+    ]);
+    json!({
+        "nodes": nodes,
+        "links": links,
+        "inputs":  [ format!("{input}:in_l"), format!("{input}:in_r") ],
+        "outputs": [ "eq:out_l", "eq:out_r" ],
+    })
+}
+
 /// Module args for a virtual input strip: an `Audio/Sink` other apps play
-/// into, processed through gate → comp → EQ.
+/// into, processed through [`strip_graph`].
 ///
 /// `sink_name` becomes the visible device (e.g. `lm.strip.v1`); the processed
 /// output appears as stream node `<sink_name>.out`.
@@ -119,7 +167,7 @@ const LV2_LIMITER: &str = "http://lsp-plug.in/plugins/lv2/limiter_stereo";
 /// When `autoconnect_output` is true the output stream connects to the default
 /// sink (useful for testing a strip in isolation before buses exist). In the
 /// real graph it stays false and the routing matrix links it to bus inputs.
-pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool) -> String {
+pub fn virtual_strip_args(sink_name: &str, label: &str, denoise: Option<&str>, autoconnect_output: bool) -> String {
     let mut playback_props = json!({
         "node.name": format!("{sink_name}.out"),
         "node.description": format!("{label} (out)"),
@@ -135,21 +183,7 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
     json!({
         "node.description": label,
         "media.name": label,
-        "filter.graph": {
-            "nodes": [
-                { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
-                { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
-                { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
-            ],
-            "links": [
-                { "output": "gate:out_l", "input": "comp:in_l" },
-                { "output": "gate:out_r", "input": "comp:in_r" },
-                { "output": "comp:out_l", "input": "eq:in_l" },
-                { "output": "comp:out_r", "input": "eq:in_r" },
-            ],
-            "inputs":  [ "gate:in_l", "gate:in_r" ],
-            "outputs": [ "eq:out_l", "eq:out_r" ],
-        },
+        "filter.graph": strip_graph(denoise),
         "capture.props": {
             "node.name": sink_name,
             "node.description": label,
@@ -167,7 +201,7 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
 }
 
 /// Module args for a hardware input strip: captures from an existing source
-/// node, processed through the same gate → comp → EQ graph. Output appears as
+/// node, processed through the same graph. Output appears as
 /// `<strip_name>.out`.
 ///
 /// The capture stream does NOT autoconnect and does NOT set `target.object`: the engine
@@ -175,25 +209,11 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
 /// the LinkManager — the same way A-bus outputs are linked. Left to the
 /// session manager, `target.object` would always link the device's first
 /// channel pair, ignoring the strip's channel selection.
-pub fn hardware_strip_args(strip_name: &str, label: &str) -> String {
+pub fn hardware_strip_args(strip_name: &str, label: &str, denoise: Option<&str>) -> String {
     json!({
         "node.description": label,
         "media.name": label,
-        "filter.graph": {
-            "nodes": [
-                { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
-                { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
-                { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
-            ],
-            "links": [
-                { "output": "gate:out_l", "input": "comp:in_l" },
-                { "output": "gate:out_r", "input": "comp:in_r" },
-                { "output": "comp:out_l", "input": "eq:in_l" },
-                { "output": "comp:out_r", "input": "eq:in_r" },
-            ],
-            "inputs":  [ "gate:in_l", "gate:in_r" ],
-            "outputs": [ "eq:out_l", "eq:out_r" ],
-        },
+        "filter.graph": strip_graph(denoise),
         "capture.props": {
             "node.name": format!("{strip_name}.cap"),
             "node.description": format!("{label} (capture)"),
@@ -306,9 +326,10 @@ mod tests {
 
     fn all_args() -> Vec<(&'static str, String)> {
         vec![
-            ("virtual strip", virtual_strip_args("lm.strip.1", "System", false)),
-            ("virtual strip autoconnected", virtual_strip_args("lm.strip.1", "System", true)),
-            ("hardware strip", hardware_strip_args("lm.strip.2", "Mic")),
+            ("virtual strip", virtual_strip_args("lm.strip.1", "System", None, false)),
+            ("virtual strip autoconnected", virtual_strip_args("lm.strip.1", "System", None, true)),
+            ("hardware strip", hardware_strip_args("lm.strip.2", "Mic", None)),
+            ("denoised strip", hardware_strip_args("lm.strip.3", "Mic", Some("/x.so"))),
             ("A bus", bus_args("lm.bus.a1", "Speakers", Some("alsa_output.usb-foo"))),
             ("B bus", bus_args("lm.bus.b1", "Stream Mic", None)),
         ]
@@ -350,7 +371,7 @@ mod tests {
     /// all key on — they must match the helpers in lm-protocol exactly.
     #[test]
     fn virtual_strip_names_sink_and_output() {
-        let v = parse(&virtual_strip_args("lm.strip.3", "Music", false));
+        let v = parse(&virtual_strip_args("lm.strip.3", "Music", None, false));
         assert_eq!(v["capture.props"]["node.name"], "lm.strip.3");
         assert_eq!(v["capture.props"]["media.class"], "Audio/Sink", "apps must be able to play into it");
         assert_eq!(v["playback.props"]["node.name"], "lm.strip.3.out");
@@ -363,7 +384,7 @@ mod tests {
     /// would make the session manager link the device's first pair instead.
     #[test]
     fn hardware_strip_capture_is_linked_by_the_engine() {
-        let v = parse(&hardware_strip_args("lm.strip.1", "Mic"));
+        let v = parse(&hardware_strip_args("lm.strip.1", "Mic", None));
         assert_eq!(v["capture.props"]["node.name"], "lm.strip.1.cap");
         assert!(v["capture.props"].get("target.object").is_none(), "the engine links it, not WirePlumber");
         assert_eq!(v["capture.props"]["node.autoconnect"], Value::Bool(false));
@@ -391,8 +412,8 @@ mod tests {
     #[test]
     fn strip_outputs_do_not_autoconnect() {
         for args in [
-            virtual_strip_args("lm.strip.1", "System", false),
-            hardware_strip_args("lm.strip.2", "Mic"),
+            virtual_strip_args("lm.strip.1", "System", None, false),
+            hardware_strip_args("lm.strip.2", "Mic", None),
         ] {
             let v = parse(&args);
             assert_eq!(v["playback.props"]["node.autoconnect"], Value::Bool(false));
@@ -402,7 +423,7 @@ mod tests {
     /// The isolation escape hatch used by the spike example.
     #[test]
     fn autoconnect_flag_opens_the_output() {
-        let v = parse(&virtual_strip_args("lm.strip.1", "System", true));
+        let v = parse(&virtual_strip_args("lm.strip.1", "System", None, true));
         assert!(v["playback.props"].get("node.autoconnect").is_none());
     }
 
@@ -427,7 +448,7 @@ mod tests {
 
     #[test]
     fn strip_dsp_chain_is_gate_then_comp_then_eq() {
-        let v = parse(&virtual_strip_args("lm.strip.1", "System", false));
+        let v = parse(&virtual_strip_args("lm.strip.1", "System", None, false));
         let names: Vec<&str> = v["filter.graph"]["nodes"]
             .as_array()
             .expect("nodes array")
@@ -439,6 +460,23 @@ mod tests {
         // are the contract between filterchain.rs and engine.rs.
         assert_eq!(v["filter.graph"]["inputs"][0], "gate:in_l");
         assert_eq!(v["filter.graph"]["outputs"][0], "eq:out_l");
+    }
+
+    #[test]
+    fn noise_suppression_comes_first() {
+        let path = "/usr/lib/linuxmeeter/liblm_denoise.so";
+        for args in [
+            virtual_strip_args("lm.strip.1", "Chat", Some(path), false),
+            hardware_strip_args("lm.strip.2", "Mic", Some(path)),
+        ] {
+            let g = &parse(&args)["filter.graph"];
+            assert_eq!(g["nodes"][0]["name"], "denoise");
+            assert_eq!(g["nodes"][0]["plugin"], path);
+            assert_eq!(g["nodes"].as_array().unwrap().len(), 4);
+            assert_eq!(g["inputs"], json!(["denoise:in_l", "denoise:in_r"]));
+            assert_eq!(g["links"][1], json!({ "output": "denoise:out_r", "input": "gate:in_r" }));
+            assert_eq!(g["links"].as_array().unwrap().len(), 6);
+        }
     }
 
     #[test]

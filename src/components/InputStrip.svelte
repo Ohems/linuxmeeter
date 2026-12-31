@@ -12,6 +12,7 @@
   import RoutingToggleGroup from "./RoutingToggleGroup.svelte";
   import MuteSoloButtons from "./MuteSoloButtons.svelte";
   import ColorPad from "./ColorPad.svelte";
+  import { dynActive } from "../lib/utils/dynamics";
 
   interface Props {
     /** Colour of this channel (degrees), for the themes that give each its own. */
@@ -107,9 +108,9 @@
       </button>
       <button
         class="pbtn"
-        class:active={strip.gate.enabled || strip.comp.enabled}
-        aria-pressed={strip.gate.enabled || strip.comp.enabled}
-        title="Open dynamics (gate + compressor)"
+        class:active={dynActive(strip)}
+        aria-pressed={dynActive(strip)}
+        title="Open dynamics (noise suppression, gate, compressor)"
         onclick={() => (ui.dynStrip = strip.id)}
       >
         DYN

@@ -202,6 +202,7 @@ export function phoneIpc(): Ipc {
     setMute: (target, mute) => send({ cmd: "mute", target, mute }),
     setMicsMute: (mute) => send({ cmd: "mics", mute }),
     setSolo: (strip, solo) => send({ cmd: "solo", strip, solo }),
+    setDenoise: (strip, on) => send({ cmd: "denoise", strip, on }),
     setRoute: (strip, bus, on) => send({ cmd: "route", strip, bus, on }),
     setGateParams: (strip, params) => drag(`gate:${strip}`, { cmd: "gate", strip, params }),
     setCompParams: (strip, params) => drag(`comp:${strip}`, { cmd: "comp", strip, params }),

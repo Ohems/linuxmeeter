@@ -17,6 +17,8 @@ PKG=$OUT/linuxmeeter_${VERSION}_${ARCH}
 
 rm -rf "$PKG"
 install -Dm755 target/release/linuxmeeter "$PKG/usr/bin/linuxmeeter"
+install -Dm755 target/release/liblm_denoise.so "$PKG/usr/lib/linuxmeeter/liblm_denoise.so"
+install -Dm644 crates/lm-denoise/COPYING.rnnoise "$PKG/usr/share/doc/linuxmeeter/COPYING.rnnoise"
 install -Dm644 packaging/linuxmeeter.desktop "$PKG/usr/share/applications/linuxmeeter.desktop"
 install -Dm644 src-tauri/icons/icon.png "$PKG/usr/share/icons/hicolor/512x512/apps/linuxmeeter.png"
 install -Dm644 src-tauri/icons/128x128.png "$PKG/usr/share/icons/hicolor/128x128/apps/linuxmeeter.png"
@@ -27,7 +29,7 @@ install -Dm644 LICENSE "$PKG/usr/share/doc/linuxmeeter/copyright"
 WORK=$(mktemp -d)
 mkdir -p "$WORK/debian"
 printf 'Source: linuxmeeter\n\nPackage: linuxmeeter\nArchitecture: any\n' > "$WORK/debian/control"
-SHLIBS=$(cd "$WORK" && dpkg-shlibdeps -O "$PKG/usr/bin/linuxmeeter" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+SHLIBS=$(cd "$WORK" && dpkg-shlibdeps -O "$PKG/usr/bin/linuxmeeter" "$PKG/usr/lib/linuxmeeter/liblm_denoise.so" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
 rm -rf "$WORK"
 
 RUNTIME="pipewire, wireplumber, libspa-0.2-modules, lsp-plugins-lv2, libayatana-appindicator3-1"

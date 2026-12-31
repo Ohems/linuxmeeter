@@ -357,6 +357,11 @@ fn set_solo(data: tauri::State<AppData>, strip_id: StripId, solo: bool) -> Resul
 }
 
 #[tauri::command]
+fn set_denoise(data: tauri::State<AppData>, strip_id: StripId, on: bool) -> Result<(), String> {
+    send(&data, EngineCommand::SetDenoise { strip: strip_id, on })
+}
+
+#[tauri::command]
 fn set_route(
     data: tauri::State<AppData>,
     strip_id: StripId,
@@ -1169,6 +1174,7 @@ fn main() {
             set_mute,
             set_mics_mute,
             set_solo,
+            set_denoise,
             set_route,
             set_gate_params,
             set_comp_params,

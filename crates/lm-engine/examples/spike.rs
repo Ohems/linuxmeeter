@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let registry = core.get_registry_rc()?;
 
     // Output autoconnects to the default sink so the DSP is audible.
-    let args = virtual_strip_args(SINK_NAME, "LM Strip 1", true);
+    let args = virtual_strip_args(SINK_NAME, "LM Strip 1", lm_engine::filterchain::denoise_plugin().as_deref(), true);
     println!("loading filter-chain module...");
     let _module = LoadedModule::load(&context, "libpipewire-module-filter-chain", &args)?;
     println!("module loaded — waiting for nodes to appear\n");

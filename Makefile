@@ -14,7 +14,7 @@ DESTDIR ?=
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install dev app check check-ui check-rust fmt fmt-check clippy \
+.PHONY: help install dev app denoise check check-ui check-rust fmt fmt-check clippy \
         test test-rust test-ui test-audio test-policy test-control test-all \
         build install-app uninstall-app run graph spike clean clean-cache
 
@@ -36,12 +36,15 @@ app: ## Full app against the live PipeWire graph
 run: ## Run the already-built release binary
 	RUST_LOG=$(LOG) ./target/release/linuxmeeter
 
+denoise: ## The noise suppression plugin (target/debug/liblm_denoise.so)
+	$(CARGO) build -p lm-denoise
+
 # ---- headless engine REPLs (no UI; drive real audio) ------------------------
 
-graph: ## Headless full topology: route a1 0|1 | links | meters 1 | q
+graph: denoise ## Headless full topology: route a1 0|1 | links | meters 1 | q
 	RUST_LOG=$(LOG) $(CARGO) run --example graph -p lm-engine
 
-spike: ## Headless single strip: set comp:cr 8 | setdb gate:gt -30 | vol 0.5 | q
+spike: denoise ## Headless single strip: set comp:cr 8 | setdb gate:gt -30 | vol 0.5 | q
 	RUST_LOG=$(LOG) $(CARGO) run --example spike -p lm-engine
 
 # ---- tests -----------------------------------------------------------------
@@ -49,20 +52,20 @@ spike: ## Headless single strip: set comp:cr 8 | setdb gate:gt -30 | vol 0.5 | q
 test: test-rust test-ui ## Run all tests that need no audio system
 
 test-rust: ## Rust unit tests (audio integration tests are skipped)
-	$(CARGO) test -p lm-protocol -p lm-engine
+	$(CARGO) test -p lm-protocol -p lm-engine -p lm-denoise
 
 test-ui: ## Frontend unit tests (vitest)
 	$(PNPM) test
 
-test-audio: ## Integration tests against a private throwaway PipeWire daemon
+test-audio: denoise ## Integration tests against a private throwaway PipeWire daemon
 	./scripts/with-test-daemon.sh \
 		$(CARGO) test -p lm-engine --test audio -- --ignored --test-threads=1
 
-test-policy: ## App moves through a private WirePlumber policy instance
+test-policy: denoise ## App moves through a private WirePlumber policy instance
 	./scripts/with-test-daemon.sh --policy \
 		$(CARGO) test -p lm-engine --test policy -- --ignored --nocapture
 
-test-control: ## Local socket/engine integration against a private PipeWire daemon
+test-control: denoise ## Local socket/engine integration against a private PipeWire daemon
 	$(CARGO) build -p lm-engine --example control_harness
 	./scripts/with-test-daemon.sh \
 		$(PYTHON) scripts/test-control.py "$$($(CARGO) metadata --no-deps --format-version 1 | $(PYTHON) -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/debug/examples/control_harness"
@@ -95,6 +98,7 @@ build: ## Release binary at target/release/linuxmeeter
 
 install-app: build ## Install binary + desktop entry + icons into PREFIX (default ~/.local)
 	install -Dm755 target/release/linuxmeeter $(DESTDIR)$(PREFIX)/bin/linuxmeeter
+	install -Dm755 target/release/liblm_denoise.so $(DESTDIR)$(PREFIX)/lib/linuxmeeter/liblm_denoise.so
 	install -Dm644 packaging/linuxmeeter.desktop $(DESTDIR)$(PREFIX)/share/applications/linuxmeeter.desktop
 	install -Dm644 src-tauri/icons/icon.png $(DESTDIR)$(PREFIX)/share/icons/hicolor/512x512/apps/linuxmeeter.png
 	install -Dm644 src-tauri/icons/128x128.png $(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps/linuxmeeter.png
@@ -111,6 +115,8 @@ install-app: build ## Install binary + desktop entry + icons into PREFIX (defaul
 
 uninstall-app: ## Remove what install-app placed under PREFIX
 	rm -f $(DESTDIR)$(PREFIX)/bin/linuxmeeter
+	rm -f $(DESTDIR)$(PREFIX)/lib/linuxmeeter/liblm_denoise.so
+	-rmdir $(DESTDIR)$(PREFIX)/lib/linuxmeeter 2>/dev/null
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/linuxmeeter.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/512x512/apps/linuxmeeter.png
 	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps/linuxmeeter.png

@@ -4,7 +4,7 @@
   import type { Target } from "../lib/ipc";
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
-  import { limiterReduction } from "../lib/utils/dynamics";
+  import { dynActive, limiterReduction } from "../lib/utils/dynamics";
   import ColorPad from "../components/ColorPad.svelte";
   import GrMeter from "../components/GrMeter.svelte";
   import Slider from "../components/Slider.svelte";
@@ -54,8 +54,8 @@
         <button class="big" class:active={strip.eq.enabled} onclick={() => (ui.eqStrip = strip!.id)}>
           <b>EQ</b><span>{strip.eq.enabled ? "on" : "off"}</span>
         </button>
-        <button class="big" class:active={strip.gate.enabled || strip.comp.enabled} onclick={() => (ui.dynStrip = strip!.id)}>
-          <b>DYN</b><span>{strip.gate.enabled ? "gate " : ""}{strip.comp.enabled ? "comp" : ""}{strip.gate.enabled || strip.comp.enabled ? "" : "off"}</span>
+        <button class="big" class:active={dynActive(strip)} onclick={() => (ui.dynStrip = strip!.id)}>
+          <b>DYN</b><span>{[strip.denoise && "noise", strip.gate.enabled && "gate", strip.comp.enabled && "comp"].filter(Boolean).join(" ") || "off"}</span>
         </button>
       </div>
       <div class="colorpad"><ColorPad {strip} /></div>

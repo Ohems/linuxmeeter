@@ -45,6 +45,8 @@ build() {
 package() {
   cd "$pkgname"
   install -Dm755 target/release/linuxmeeter "$pkgdir/usr/bin/linuxmeeter"
+  install -Dm755 target/release/liblm_denoise.so "$pkgdir/usr/lib/linuxmeeter/liblm_denoise.so"
+  install -Dm644 crates/lm-denoise/COPYING.rnnoise "$pkgdir/usr/share/licenses/$pkgname/COPYING.rnnoise"
   install -Dm644 packaging/linuxmeeter.desktop "$pkgdir/usr/share/applications/linuxmeeter.desktop"
   install -Dm644 src-tauri/icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/linuxmeeter.png"
   install -Dm644 src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/linuxmeeter.png"

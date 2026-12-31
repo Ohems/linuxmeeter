@@ -16,8 +16,8 @@ jobs:
         run: pacman -Syu --noconfirm --needed git rust clang pkgconf pipewire pipewire-audio lsp-plugins-lv2 nodejs pnpm
       - uses: actions/checkout@v4
       - name: Unit tests (Rust)
-        run: cargo test -p lm-protocol -p lm-engine
+        run: cargo test -p lm-protocol -p lm-engine -p lm-denoise
       - name: Unit tests (frontend)
         run: pnpm install --frozen-lockfile --config.strict-dep-builds=false && pnpm test
       - name: Audio integration tests
-        run: ./scripts/with-test-daemon.sh cargo test -p lm-engine --test audio -- --ignored --test-threads=1
+        run: cargo build -p lm-denoise && ./scripts/with-test-daemon.sh cargo test -p lm-engine --test audio -- --ignored --test-threads=1

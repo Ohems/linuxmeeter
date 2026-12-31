@@ -333,6 +333,28 @@
 
     <section>
       <div class="sechead">
+        <span class="secname">NOISE SUPPRESSION</span>
+        <button
+          class="enbtn"
+          class:active={strip.denoise && !mixer.denoiseMissing}
+          aria-pressed={strip.denoise}
+          disabled={mixer.denoiseMissing}
+          onclick={() => mixer.setDenoise(strip.id, !strip.denoise)}
+        >
+          {strip.denoise && !mixer.denoiseMissing ? "ON" : "OFF"}
+        </button>
+      </div>
+      {#if mixer.denoiseMissing}
+        <div class="note warn">Not available: its plugin could not be loaded. The channel works without it.</div>
+      {:else}
+        <div class="note">Removes fans, hum and hiss behind a voice. For microphones and calls, not music. Adds 20 ms delay.</div>
+      {/if}
+    </section>
+
+    <div class="sep"></div>
+
+    <section>
+      <div class="sechead">
         <span class="secname">COMPRESSOR</span>
         <span class="secbtns">
           <button class="enbtn" title="Reset compressor to defaults" onclick={resetComp}>RESET</button>
@@ -397,7 +419,7 @@
         <canvas class="gatebar" bind:this={gateBar} style:width="{GATE_W}px" style:height="{GATE_H}px"></canvas>
         <span class="gatestate" class:closed={!liveText.open}>{liveText.gate}</span>
       </div>
-      <div class="levelnote">input {liveText.level}</div>
+      <div class="levelnote">input {liveText.level}{strip.denoise && !mixer.denoiseMissing ? " · before noise suppression" : ""}</div>
       <div class="knobs gaterow">
         <Knob label="THRESH" min={-70} max={0} value={strip.gate.thresholdDb} defaultValue={-40} onchange={(v) => setGate({ thresholdDb: v })} />
         <Knob label="ATTACK" min={0.1} max={500} taper="log" value={strip.gate.attackMs} defaultValue={20} fmt={fmtMs} onchange={(v) => setGate({ attackMs: Math.round(v * 10) / 10 })} />
@@ -553,6 +575,14 @@
   .levelnote {
     color: var(--text-3);
     margin-top: -6px;
+  }
+  .note {
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--text-2);
+  }
+  .note.warn {
+    color: var(--meter-red);
   }
   .comprow {
     display: flex;

@@ -40,6 +40,7 @@ Response (one full strip and one full bus; further array entries marked `…`):
         "gainDb": 0.0,
         "mute": false,
         "solo": false,
+        "denoise": false,
         "routes": {"A1": true, "A2": false, "A3": false, "A4": false, "B1": false, "B2": false, "B3": false},
         "gate": {"enabled": false, "thresholdDb": -40.0, "attackMs": 20.0, "releaseMs": 100.0, "holdMs": 50.0},
         "comp": {"enabled": false, "thresholdDb": -18.0, "ratio": 4.0, "attackMs": 20.0, "releaseMs": 100.0, "makeupDb": 0.0},
@@ -87,7 +88,8 @@ Response (one full strip and one full bus; further array entries marked `…`):
     "profileName": "Default",
     "profiles": ["Default"],
     "takeDefaultOutput": false,
-    "volumeDevice": null
+    "volumeDevice": null,
+    "denoiseMissing": false
   }
 }
 ```

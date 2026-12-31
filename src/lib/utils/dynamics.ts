@@ -25,3 +25,8 @@ export function compReduction(inDb: number, thresholdDb: number, ratio: number, 
 export function gateOpen(inDb: number, thresholdDb: number, enabled: boolean): boolean {
   return !enabled || inDb >= thresholdDb;
 }
+
+/** Whether anything in the DYN panel works on this strip: its button lights up. */
+export function dynActive(s: { denoise: boolean; gate: { enabled: boolean }; comp: { enabled: boolean } }): boolean {
+  return s.denoise || s.gate.enabled || s.comp.enabled;
+}

@@ -142,14 +142,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|n| n.name.clone());
 
                 let load = |args: &str| LoadedModule::load(&context, "libpipewire-module-filter-chain", args);
-                let strip = load(&virtual_strip_args("lm.strip.v1", "LM Strip 1", false)).expect("strip");
+                let strip = load(&virtual_strip_args("lm.strip.v1", "LM Strip 1", lm_engine::filterchain::denoise_plugin().as_deref(), false)).expect("strip");
                 let a1 = load(&bus_args("lm.bus.a1", "LM A1 Speakers", Some(&hw_sink))).expect("a1");
                 let b1 = load(&bus_args("lm.bus.b1", "LM B1 Stream Mic", None)).expect("b1");
                 a.modules.extend([strip, a1, b1]);
 
                 if let Some(src) = hw_source {
                     tracing::info!("hardware strip capturing from {src}");
-                    let hw = load(&hardware_strip_args("lm.strip.hw1", "LM Mic")).expect("hw strip");
+                    let hw = load(&hardware_strip_args("lm.strip.hw1", "LM Mic", lm_engine::filterchain::denoise_plugin().as_deref())).expect("hw strip");
                     a.modules.push(hw);
                     // The capture stream is targetless; the engine links the
                     // device to `.cap` itself.

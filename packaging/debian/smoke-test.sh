@@ -37,6 +37,9 @@ for _ in $(seq 60); do linuxmeeter ctl list >/dev/null 2>&1 && break; sleep 0.5;
 
 status=0
 echo "--- mixer"; linuxmeeter ctl list || status=1
+echo "--- noise suppression"
+linuxmeeter ctl denoise-on strip:1 || status=1   # fails if the plugin did not load
+linuxmeeter ctl denoise-off strip:1 || status=1
 echo "--- devices other programs see"
 pw-cli ls Node | grep -E 'node.(name|description) = "lm\.(strip|bus)\.[0-9a-z]+"' -A0 | sed 's/^\s*/  /'
 

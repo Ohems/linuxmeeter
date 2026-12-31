@@ -1,5 +1,10 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.23
+
+- **Noise suppression (RNNoise)** for every input strip: DYN → NOISE SUPPRESSION → ON. It takes fans, hum and hiss out from behind a voice, before the gate and the compressor. Meant for microphones and calls; music suffers from it. Off by default, saved per profile, also on the phone page and as `linuxmeeter ctl toggle-denoise <strip>`. While it is on, that strip is 20 ms later; off, it costs neither delay nor CPU time.
+- It comes with linuxmeeter, no extra package is needed. If it cannot be loaded, the strips work without it and the DYN window says so.
+
 ## New in 0.6.22
 
 - **Local control API for scripts and hardware controllers** (by Kian Ross, ported by Ohems). A private socket, `$XDG_RUNTIME_DIR/linuxmeeter/control.sock`, takes one line of JSON per request: read the whole mixer state (including each strip's input device and routes), and change gain, mute, solo and routing. Only your own user can reach it, nothing is opened on the network, and `linuxmeeter ctl` works as before. See [the documentation](https://github.com/Schnubbirunkel/linuxmeeter/blob/main/docs/control-api.md).

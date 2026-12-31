@@ -22,6 +22,7 @@ usage: linuxmeeter ctl <command> [args]
   unmute <channel>               unmute
   volume-up <channel> [percent]  raise the fader (default 5 % of its travel)
   volume-down <channel> [percent]
+  toggle-denoise <strip>         noise suppression on / off (also denoise-on, denoise-off)
   rename <channel> <new name>    rename a strip or bus (also in other programs)
   add-strip hardware|virtual     add an input strip
   remove-strip <channel>         remove an input strip
@@ -230,6 +231,23 @@ pub fn parse(args: &[String], state: &AppState) -> Result<Action, String> {
                 Some(Notify::Mics),
                 reply.into(),
             )
+        }
+        "toggle-denoise" | "denoise-on" | "denoise-off" => {
+            let (target, label) = channel(0)?;
+            let strip = match target {
+                Target::Strip { strip } => state.strips.iter().find(|s| s.id == strip),
+                Target::Bus { .. } => None,
+            }
+            .ok_or("noise suppression is for input strips only")?;
+            if state.denoise_missing {
+                return Err("noise suppression could not be loaded".into());
+            }
+            let on = match cmd.as_str() {
+                "toggle-denoise" => !strip.denoise,
+                c => c == "denoise-on",
+            };
+            let reply = format!("{label}: noise suppression {}", if on { "on" } else { "off" });
+            engine(EngineCommand::SetDenoise { strip: strip.id, on }, None, reply)
         }
         "volume-keys" => {
             // What the volume keys control in this profile: a hardware output
@@ -477,6 +495,7 @@ mod tests {
             gain_db: 0.0,
             mute: false,
             solo: false,
+            denoise: false,
             routes: Default::default(),
             gate: Default::default(),
             comp: Default::default(),
@@ -551,6 +570,23 @@ mod tests {
         }
         assert!(parse(&args(&["volume-up", "B1", "-3"]), &s).is_err());
         assert!(parse(&args(&["volume-up"]), &s).is_err());
+    }
+
+    #[test]
+    fn denoise_commands() {
+        let mut s = state();
+        let on = |s: &AppState, cmd: &str| match parse(&args(&[cmd, "mic"]), s).unwrap() {
+            Action::Engine { cmd: EngineCommand::SetDenoise { on, .. }, .. } => on,
+            other => panic!("{other:?}"),
+        };
+        assert!(on(&s, "toggle-denoise"));
+        assert!(!on(&s, "denoise-off"));
+        s.strips.iter_mut().for_each(|x| x.denoise = true);
+        assert!(!on(&s, "toggle-denoise"));
+        assert!(on(&s, "denoise-on"));
+        assert!(parse(&args(&["toggle-denoise", "A1"]), &s).is_err());
+        s.denoise_missing = true;
+        assert!(parse(&args(&["denoise-on", "mic"]), &s).is_err());
     }
 
     #[test]

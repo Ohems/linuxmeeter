@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/lm-protocol", "crates/lm-engine", "src-tauri"]
+members = ["crates/lm-protocol", "crates/lm-denoise", "crates/lm-engine", "src-tauri"]
 
 [workspace.package]
-version = "0.6.22"
+version = "0.6.23"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -16,6 +16,21 @@ panic = "abort"
 # The engine's meter taps process every audio sample; keep the audio-path
 # crates optimized even in dev builds so debug sessions don't starve audio.
 [profile.dev.package.lm-engine]
+opt-level = 3
+
+[profile.dev.package.lm-denoise]
+opt-level = 3
+
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+
+[profile.dev.package.easyfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
 opt-level = 3
 
 [profile.dev.package.pipewire]

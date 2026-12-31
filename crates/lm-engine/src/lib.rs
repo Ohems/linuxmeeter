@@ -6,6 +6,7 @@
 
 mod apps;
 pub mod beep;
+pub mod control;
 pub mod engine;
 pub mod filterchain;
 pub mod links;

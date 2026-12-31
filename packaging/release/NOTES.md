@@ -1,5 +1,9 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.22
+
+- **Local control API for scripts and hardware controllers** (by Kian Ross, ported by Ohems). A private socket, `$XDG_RUNTIME_DIR/linuxmeeter/control.sock`, takes one line of JSON per request: read the whole mixer state (including each strip's input device and routes), and change gain, mute, solo and routing. Only your own user can reach it, nothing is opened on the network, and `linuxmeeter ctl` works as before. See [the documentation](https://github.com/Schnubbirunkel/linuxmeeter/blob/main/docs/control-api.md).
+
 ## New in 0.6.21
 
 - **Screen saver for the phone page**, against burn-in on OLED screens. Off by default: the moon in the bar switches it on and off. Three looks under Settings → Screen saver, in every theme: *Standby* (black, only the clock, names, faders, levels and values glow in the theme's colour, in three brightness steps), *Focus* (faders and levels stay bright, the rest steps back) and *Shadow* (almost full brightness, a soft shadow wanders across). The picture also moves by a pixel or two every minute.

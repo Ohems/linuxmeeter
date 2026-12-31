@@ -228,6 +228,20 @@ Arch users: see `packaging/PKGBUILD` (git build) or `packaging/release/PKGBUILD`
   to `main` with a new version in `packaging/release/PKGBUILD` publishes a
   release with both packages.
 
+## Local control
+
+Local scripts and hardware controllers can control the running mixer's gain,
+mute, solo and routing over a private Unix socket, and read the live state —
+including each strip's input device and routes, which `linuxmeeter ctl list`
+does not show. It is separate from `linuxmeeter ctl` (own socket, JSON
+request/reply); both drive the same engine. No separate audio engine or
+network service is started. See [the control API](docs/control-api.md) for the
+protocol and a Python client example.
+
+```sh
+python3 scripts/control-client.py '{"op":"adjust_gain","target":{"strip":3},"deltaDb":1}'
+```
+
 ## License
 
 GPL-3.0-or-later. Bundled fonts (Inter, JetBrains Mono) are under the SIL

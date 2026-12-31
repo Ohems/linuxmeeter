@@ -440,7 +440,7 @@ pub const SPECTRUM_BANDS: [f32; 11] = [
 
 /// A strip or a bus, as sent by the frontend: `{"strip": 3}` or `{"bus": "A1"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Target {
     Strip { strip: StripId },
     Bus { bus: BusId },
@@ -449,6 +449,8 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    /// Local controllers use the same audio-thread state as the mixer UI.
+    Control(ControlRequest),
     SetAppStrip { profile: String, app: String, strip: Option<StripId> },
     SetGain {
         target: Target,
@@ -456,6 +458,13 @@ pub enum EngineCommand {
     },
     SetMute {
         target: Target,
+        mute: bool,
+    },
+    /// Set mute on any number of strips and buses in one batch (local control
+    /// API `set_mute`/`toggle_mute`): one apply pass and one `State` event for
+    /// the whole list. Targets are validated and deduplicated by the caller.
+    SetMuteMany {
+        targets: Vec<Target>,
         mute: bool,
     },
     SetSolo {
@@ -684,9 +693,421 @@ pub mod taper {
 /// Events out of the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineEvent {
+    ControlReply(ControlResponse),
     /// Full snapshot; sent on startup and after any state-affecting change.
     State(AppState),
     Meters(MeterFrame),
+}
+
+/// Local socket protocol. Relative operations resolve on the engine thread.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRequest {
+    pub id: u64,
+    pub command: ControlCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ControlCommand {
+    GetState {},
+    AdjustGain {
+        target: Target,
+        delta_db: f32,
+    },
+    SetGain {
+        target: Target,
+        db: f32,
+    },
+    ToggleMute {
+        targets: Vec<Target>,
+    },
+    SetMute {
+        targets: Vec<Target>,
+        mute: bool,
+    },
+    ToggleSolo {
+        strip: StripId,
+    },
+    SetSolo {
+        strip: StripId,
+        solo: bool,
+    },
+    ToggleRoute {
+        strip: StripId,
+        bus: BusId,
+    },
+    SetRoute {
+        strip: StripId,
+        bus: BusId,
+        on: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlResponse {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<AppState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl ControlCommand {
+    pub fn resolve(&self, state: &AppState) -> Result<Option<EngineCommand>, String> {
+        let strip_state = |id| {
+            state
+                .strips
+                .iter()
+                .find(|s| s.id == id)
+                .ok_or_else(|| format!("unknown strip {id}"))
+        };
+        let target_state = |target: Target| -> Result<(f32, bool), String> {
+            match target {
+                Target::Strip { strip } => strip_state(strip).map(|s| (s.gain_db, s.mute)),
+                Target::Bus { bus } => state
+                    .buses
+                    .iter()
+                    .find(|b| b.id == bus)
+                    .map(|b| (b.gain_db, b.mute))
+                    .ok_or_else(|| format!("unknown bus {bus:?}")),
+            }
+        };
+        let gain = |target: Target, value: f32| -> Result<Option<EngineCommand>, String> {
+            target_state(target)?;
+            if !value.is_finite() {
+                return Err("gain must be finite".into());
+            }
+            Ok(Some(EngineCommand::SetGain {
+                target,
+                db: value.clamp(-72.0, 12.0),
+            }))
+        };
+        // Validate every target against the live state and drop duplicates
+        // (a channel listed twice is only toggled once), preserving order.
+        let resolve_targets = |targets: &[Target]| -> Result<Vec<Target>, String> {
+            let mut out: Vec<Target> = Vec::with_capacity(targets.len());
+            for &t in targets {
+                target_state(t)?;
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+            Ok(out)
+        };
+        let target_muted = |t: Target| target_state(t).map(|(_, mute)| mute).unwrap_or(false);
+        Ok(match *self {
+            Self::GetState {} => None,
+            Self::AdjustGain { target, delta_db } => {
+                if !delta_db.is_finite() {
+                    return Err("gain delta must be finite".into());
+                }
+                let old = target_state(target)?.0;
+                // The UI's -infinity sentinel is the lower end of the fader.
+                let old = if old == f32::NEG_INFINITY { -72.0 } else { old };
+                return gain(target, old + delta_db);
+            }
+            Self::SetGain { target, db } => return gain(target, db),
+            Self::ToggleMute { ref targets } => {
+                let targets = resolve_targets(targets)?;
+                if targets.is_empty() {
+                    return Ok(None);
+                }
+                // Aggregate toggle: if any referenced channel is unmuted,
+                // mute them all; unmute only when all are already muted.
+                let mute = targets.iter().any(|&t| !target_muted(t));
+                Some(EngineCommand::SetMuteMany { targets, mute })
+            }
+            Self::SetMute { ref targets, mute } => {
+                let targets = resolve_targets(targets)?;
+                if targets.is_empty() {
+                    return Ok(None);
+                }
+                Some(EngineCommand::SetMuteMany { targets, mute })
+            }
+            Self::ToggleSolo { strip } => Some(EngineCommand::SetSolo {
+                strip,
+                solo: !strip_state(strip)?.solo,
+            }),
+            Self::SetSolo { strip, solo } => {
+                strip_state(strip)?;
+                Some(EngineCommand::SetSolo { strip, solo })
+            }
+            Self::ToggleRoute { strip, bus } | Self::SetRoute { strip, bus, .. } => {
+                let current = strip_state(strip)?;
+                target_state(Target::Bus { bus })?;
+                let on = match *self {
+                    Self::SetRoute { on, .. } => on,
+                    _ => !current.routes.get(&bus).copied().unwrap_or(false),
+                };
+                Some(EngineCommand::SetRoute { strip, bus, on })
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    fn state() -> AppState {
+        AppState {
+            strips: vec![StripState {
+                id: 7,
+                kind: StripKind::Virtual,
+                label: "Music".into(),
+                hw_key: None,
+                channels: None,
+                online: true,
+                gain_db: -12.0,
+                mute: false,
+                solo: false,
+                routes: [(BusId::A1, true)].into(),
+                gate: GateParams::default(),
+                comp: CompParams::default(),
+                eq: EqParams::default(),
+            }],
+            buses: vec![BusState {
+                id: BusId::A1,
+                label: "Speakers".into(),
+                target_hw_key: Some("test".into()),
+                channels: None,
+                online: true,
+                gain_db: 0.0,
+                mute: false,
+                limiter: LimiterParams::default(),
+                eq: EqParams::default(),
+            }],
+            ..AppState::default()
+        }
+    }
+    #[test]
+    fn relative_gain_reads_current_engine_state() {
+        let mut state = state();
+        for _ in 0..10 {
+            let cmd = ControlCommand::AdjustGain {
+                target: Target::Strip { strip: 7 },
+                delta_db: 1.0,
+            };
+            match cmd.resolve(&state).unwrap().unwrap() {
+                EngineCommand::SetGain { db, .. } => state.strips[0].gain_db = db,
+                _ => panic!("wrong command"),
+            }
+        }
+        assert_eq!(state.strips[0].gain_db, -2.0);
+    }
+    #[test]
+    fn gain_is_bounded_and_non_finite_values_are_rejected() {
+        let state = state();
+        let target = Target::Strip { strip: 7 };
+        assert!(matches!(
+            ControlCommand::SetGain { target, db: 1000.0 }
+                .resolve(&state)
+                .unwrap(),
+            Some(EngineCommand::SetGain { db: 12.0, .. })
+        ));
+        assert!(matches!(
+            ControlCommand::SetGain {
+                target,
+                db: -1000.0
+            }
+            .resolve(&state)
+            .unwrap(),
+            Some(EngineCommand::SetGain { db: -72.0, .. })
+        ));
+        assert!(ControlCommand::AdjustGain {
+            target,
+            delta_db: f32::NAN
+        }
+        .resolve(&state)
+        .is_err());
+        assert!(ControlCommand::SetGain {
+            target,
+            db: f32::INFINITY
+        }
+        .resolve(&state)
+        .is_err());
+    }
+    #[test]
+    fn unknown_targets_are_errors_not_silent_success() {
+        let state = state();
+        assert!(ControlCommand::ToggleMute {
+            targets: vec![Target::Strip { strip: 999 }]
+        }
+        .resolve(&state)
+        .is_err());
+        // A list with one bad channel fails as a whole, naming the channel.
+        let err = ControlCommand::SetMute {
+            targets: vec![Target::Strip { strip: 7 }, Target::Strip { strip: 999 }],
+            mute: true,
+        }
+        .resolve(&state)
+        .unwrap_err();
+        assert_eq!(err, "unknown strip 999");
+        assert!(ControlCommand::ToggleRoute {
+            strip: 7,
+            bus: BusId::B2
+        }
+        .resolve(&state)
+        .is_err());
+        assert!(ControlCommand::ToggleSolo { strip: 999 }
+            .resolve(&state)
+            .is_err());
+    }
+    #[test]
+    fn mute_lists_are_deduplicated_and_validated() {
+        let state = state();
+        let strip7 = Target::Strip { strip: 7 };
+        let bus_a1 = Target::Bus { bus: BusId::A1 };
+        let resolved = (ControlCommand::SetMute {
+            targets: vec![strip7, strip7, bus_a1, bus_a1],
+            mute: true,
+        })
+        .resolve(&state)
+        .unwrap();
+        match resolved {
+            Some(EngineCommand::SetMuteMany { targets, mute }) => {
+                assert_eq!(targets, vec![strip7, bus_a1]);
+                assert!(mute);
+            }
+            other => panic!("wrong command: {other:?}"),
+        }
+    }
+    #[test]
+    fn toggle_mute_is_aggregate_over_the_referenced_channels() {
+        let strip7 = Target::Strip { strip: 7 };
+        let bus_a1 = Target::Bus { bus: BusId::A1 };
+        let resolved_mute = |state: &AppState, targets: Vec<Target>| {
+            let resolved = (ControlCommand::ToggleMute { targets })
+                .resolve(state)
+                .unwrap();
+            match resolved {
+                Some(EngineCommand::SetMuteMany { mute, .. }) => mute,
+                other => panic!("wrong command: {other:?}"),
+            }
+        };
+        // Any unmuted channel in the list mutes them all.
+        let base = state();
+        assert!(resolved_mute(&base, vec![strip7, bus_a1]));
+        // All muted -> unmute all.
+        let mut all_muted = state();
+        all_muted.strips[0].mute = true;
+        all_muted.buses[0].mute = true;
+        assert!(!resolved_mute(&all_muted, vec![strip7, bus_a1]));
+        // Mixed list: the unmuted one wins, everything is muted.
+        let mut mixed = state();
+        mixed.strips[0].mute = true;
+        assert!(resolved_mute(&mixed, vec![strip7, bus_a1]));
+        // A single-channel list behaves like the old per-target toggle.
+        assert!(resolved_mute(&base, vec![strip7]));
+        assert!(!resolved_mute(&all_muted, vec![strip7]));
+        // Duplicates are collapsed before resolving, so a channel listed
+        // twice is still only toggled once.
+        let resolved = (ControlCommand::ToggleMute {
+            targets: vec![strip7, strip7],
+        })
+        .resolve(&base)
+        .unwrap();
+        match resolved {
+            Some(EngineCommand::SetMuteMany { targets, mute }) => {
+                assert_eq!(targets, vec![strip7]);
+                assert!(mute);
+            }
+            other => panic!("wrong command: {other:?}"),
+        }
+        // An empty list is a silent no-op, not an error.
+        assert!(ControlCommand::ToggleMute { targets: vec![] }
+            .resolve(&base)
+            .unwrap()
+            .is_none());
+        assert!(ControlCommand::SetMute {
+            targets: vec![],
+            mute: true
+        }
+        .resolve(&base)
+        .unwrap()
+        .is_none());
+    }
+    #[test]
+    fn toggles_resolve_against_authoritative_state() {
+        let state = state();
+        assert!(matches!(
+            ControlCommand::ToggleMute {
+                targets: vec![Target::Strip { strip: 7 }]
+            }
+            .resolve(&state)
+            .unwrap(),
+            Some(EngineCommand::SetMuteMany { mute: true, .. })
+        ));
+        assert!(matches!(
+            ControlCommand::ToggleRoute {
+                strip: 7,
+                bus: BusId::A1
+            }
+            .resolve(&state)
+            .unwrap(),
+            Some(EngineCommand::SetRoute { on: false, .. })
+        ));
+    }
+    #[test]
+    fn request_fields_match_the_local_wire_format() {
+        let request: ControlRequest = serde_json::from_str(
+            r#"{"id":3,"command":{"op":"adjust_gain","target":{"strip":7},"deltaDb":0.5}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request.command,
+            ControlCommand::AdjustGain { delta_db: 0.5, .. }
+        ));
+        assert!(
+            serde_json::from_str::<ControlRequest>(r#"{"id":3,"command":{"op":"shutdown"}}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<Target>(r#"{"strip":7,"bus":"A1"}"#).is_err());
+        // Mute ops take a targets array, even for a single channel.
+        let request: ControlRequest = serde_json::from_str(
+            r#"{"id":4,"command":{"op":"set_mute","targets":[{"strip":7},{"bus":"A1"}],"mute":true}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            request.command,
+            ControlCommand::SetMute { mute: true, .. }
+        ));
+        let request: ControlRequest =
+            serde_json::from_str(r#"{"id":5,"command":{"op":"toggle_mute","targets":[]}}"#).unwrap();
+        assert!(matches!(request.command, ControlCommand::ToggleMute { .. }));
+        // The old single-target shape is rejected, not silently misread.
+        assert!(
+            serde_json::from_str::<ControlRequest>(
+                r#"{"id":6,"command":{"op":"set_mute","target":{"strip":7},"mute":true}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ControlRequest>(
+                r#"{"id":7,"command":{"op":"toggle_mute","target":{"strip":7}}}"#
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn extra_fields_are_rejected_including_for_get_state() {
+        for json in [
+            r#"{"id":1,"command":{"op":"get_state","extra":true}}"#,
+            r#"{"id":1,"extra":true,"command":{"op":"get_state"}}"#,
+            r#"{"id":1,"command":{"op":"set_gain","target":{"strip":7},"db":0,"extra":true}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ControlRequest>(json).is_err(),
+                "{json}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

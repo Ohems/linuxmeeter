@@ -1139,6 +1139,18 @@ fn main() {
             let _ = remote_apply(&remote, &s);
         }
     }
+    // Local control API (docs/control-api.md): a second, user-private socket
+    // next to the `ctl` one, for scripts and hardware controllers. Named
+    // `control_api` to stay distinct from the `control` (ctl) module.
+    let control_api = lm_engine::control::ControlBridge::new(engine.cmd_tx.clone());
+    let bridge = control_api.clone();
+    let control_server = lm_engine::control::socket_path()
+        .and_then(|path| {
+            lm_engine::control::ControlServer::start(path, move |request| bridge.request(request))
+        })
+        .map_err(|e| tracing::warn!("local control unavailable: {e}"))
+        .ok();
+    let pump_control = control_api.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1221,6 +1233,7 @@ fn main() {
                 .spawn(move || {
                     while let Ok(evt) = evt_rx.recv() {
                         match evt {
+                            EngineEvent::ControlReply(response) => pump_control.complete(response),
                             EngineEvent::State(s) => {
                                 let previous =
                                     pump_state.write().expect("state lock").replace(s.clone());
@@ -1423,6 +1436,10 @@ fn main() {
         .expect("error building linuxmeeter")
         .run(move |_app, event| {
             if let tauri::RunEvent::Exit = event {
+                control_api.stop();
+                if let Some(server) = &control_server {
+                    server.stop();
+                }
                 let _ = std::fs::remove_file(control::socket_path());
                 // Plasma gets its volume keys back.
                 if let Some(vk) = exit_volkeys.get() {

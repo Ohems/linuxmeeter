@@ -2,9 +2,9 @@
   import type { Snippet } from "svelte";
   import ToolIcon from "./ToolIcon.svelte";
 
-  let { title, context, icon, close, children }: {
-    title: string; context: string; icon: "apps";
-    close: () => void; children: Snippet;
+  let { title, context, icon, close, width, children }: {
+    title: string; context: string; icon: "apps" | "fx";
+    close: () => void; width?: string; children: Snippet;
   } = $props();
 
   function show(node: HTMLDialogElement) {
@@ -14,7 +14,7 @@
   }
 </script>
 
-<dialog class="panel" aria-label={title} use:show onclose={close}
+<dialog class="panel" aria-label={title} use:show onclose={close} style:width={width ?? "min(708px, 100vw - 24px)"}
   onpointerdown={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
   <header>
     <ToolIcon name={icon} size={17} />
@@ -29,7 +29,6 @@
   dialog::backdrop { background: rgba(5, 6, 9, .72); }
   dialog {
     margin: auto;
-    width: min(708px, 100vw - 24px);
     max-width: none;
     max-height: calc(100vh - 24px);
     overflow: hidden;

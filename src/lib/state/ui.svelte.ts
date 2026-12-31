@@ -25,6 +25,8 @@ class UiStore {
   dynStrip = $state<number | null>(null);
   /** Settings panel (notifications, global shortcuts). */
   settingsOpen = $state(false);
+  /** FX panel (inserts, FX rack, FX buses) — currently a pure UI mock. */
+  fxOpen = $state(false);
   /** The app's settings; change them with `set`. */
   settings = $state<UiSettings>({
     theme: "standard",

@@ -9,6 +9,7 @@
   import EqPanel from "./components/EqPanel.svelte";
   import DynPanel from "./components/DynPanel.svelte";
   import SettingsPanel from "./components/SettingsPanel.svelte";
+  import FxPanel from "./components/FxPanel.svelte";
   import ClockBanner from "./components/ClockBanner.svelte";
   import UpdateBanner from "./components/UpdateBanner.svelte";
 
@@ -49,6 +50,9 @@
 {/if}
 {#if ui.appsOpen}
   <AppsPanel />
+{/if}
+{#if ui.fxOpen}
+  <FxPanel />
 {/if}
 
 <style>

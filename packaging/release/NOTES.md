@@ -1,5 +1,9 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.28
+
+- For people who package linuxmeeter themselves: the updater's test finds its tools through `PATH`, so it also runs in build sandboxes such as Nix's (reported by bogorad). Nothing changes in the mixer itself.
+
 ## New in 0.6.27
 
 - For people who package linuxmeeter themselves: the PipeWire libraries it is built with (pipewire-rs 0.10.1) now also build where the Cargo registry is read-only. Nothing changes in the mixer itself.

@@ -730,7 +730,9 @@ mod tests {
         let pkg = tmp.join("linuxmeeter-package");
         std::fs::write(&pkg, b"the package").unwrap();
         let sha = hex(&Sha256::digest(b"the package"));
-        let path = format!("{}:/usr/bin:/bin", bin.display());
+        // The fakes first, then the caller's PATH: build sandboxes such as Nix's
+        // have no coreutils in /usr/bin or /bin.
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let run = |want: &str, kind: &str, not_installed: &str| {
             std::process::Command::new(SH)
                 .args(["-c", INSTALL_SCRIPT, "linuxmeeter-update"])

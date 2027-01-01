@@ -607,7 +607,7 @@
   letter-spacing: 0.2em;
   color: var(--text-1);
 }
-:root[data-theme="console"] .rack {
+:root[data-theme="console"] .desk {
   gap: 14px;
   padding: 12px 36px;
   background:

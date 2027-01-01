@@ -29,6 +29,14 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 /** How far a finger goes before its direction counts. */
 const SLOP = 8;
 
+/** The step a wheel event asks of the control under the pointer: 1, -1, or 0 for a
+ *  sideways gesture, which scrolls. Shift (fine) may turn the wheel sideways. */
+export function wheelStep(e: Pick<WheelEvent, "deltaX" | "deltaY" | "shiftKey">): -1 | 0 | 1 {
+  const sideways = Math.abs(e.deltaX) >= Math.abs(e.deltaY);
+  const delta = !sideways ? e.deltaY : e.shiftKey ? e.deltaX : 0;
+  return delta === 0 ? 0 : delta < 0 ? 1 : -1;
+}
+
 /** What a finger that moved this far along / across a control wants. */
 export function intent(along: number, across: number): "wait" | "drag" | "scroll" {
   if (Math.hypot(along, across) < SLOP) return "wait";
@@ -117,8 +125,9 @@ export function vdrag(el: HTMLElement, opts: VDragOptions): { destroy(): void } 
   const dbl = () => opts.set(clamp01(opts.reset()));
 
   const wheel = (e: WheelEvent) => {
+    const dir = wheelStep(e);
+    if (dir === 0) return;
     e.preventDefault();
-    const dir = e.deltaY < 0 ? 1 : -1;
     const step = e.shiftKey ? opts.wheelStep / 5 : opts.wheelStep;
     opts.set(clamp01(opts.get() + dir * step));
   };

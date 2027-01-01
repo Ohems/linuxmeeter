@@ -3,6 +3,7 @@
   import { mixer } from "./lib/state/mixer.svelte";
   import { ui } from "./lib/state/ui.svelte";
   import { update } from "./lib/state/update.svelte";
+  import { windowState } from "./lib/state/window.svelte";
   import TopBar from "./components/TopBar.svelte";
   import StripRack from "./components/StripRack.svelte";
   import AppsPanel from "./components/AppsPanel.svelte";
@@ -14,7 +15,7 @@
 
   onMount(() => {
     void mixer.init();
-    const offs = [ui.init(), update.init()];
+    const offs = [ui.init(), update.init(), windowState.init()];
     return () => offs.forEach((off) => off());
   });
 

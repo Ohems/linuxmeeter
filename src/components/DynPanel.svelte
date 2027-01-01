@@ -441,6 +441,9 @@
     justify-content: center;
   }
   .panel {
+    max-height: calc(100% - 24px);
+    max-width: calc(100% - 24px);
+    overflow-y: auto;
     width: 420px;
     background: var(--bg-2);
     border: 1px solid var(--border-1);

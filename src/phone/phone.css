@@ -111,6 +111,8 @@ html[data-phone] .scrim > .panel {
   width: 100%;
   max-width: 644px;
   min-height: 100%;
+  max-height: none;
+  overflow-y: visible;
   height: max-content;
   border: 0;
   border-radius: 0;

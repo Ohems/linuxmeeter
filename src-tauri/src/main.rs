@@ -11,6 +11,7 @@ mod update_watch;
 mod updater;
 mod visibility;
 mod volkeys;
+mod window_size;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -182,8 +183,11 @@ fn import_text(app: &tauri::AppHandle, data: &AppData, text: &str) -> Result<Vec
         // Plasma's volume-key bindings we are holding right now: what the
         // backup has is from another time, and these must be given back.
         let held = std::mem::take(&mut s.kmix_volume_keys);
+        // The window size suits this computer's screen.
+        let window = s.window;
         *s = b.app.clone();
         s.kmix_volume_keys = held;
+        s.window = window;
     })?;
     let restored = settings::get();
     let _ = data.cmd_tx.send(EngineCommand::SetSharedAppRules { on: restored.shared_app_rules });
@@ -711,6 +715,28 @@ fn follow_visibility(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The strips and buses need this much room (`StripRack.svelte`).
+#[tauri::command]
+fn fit_window(app: tauri::AppHandle, width: i32, height: i32) -> Result<(), String> {
+    app.run_on_main_thread(move || window_size::fit(width, height)).map_err(|e| e.to_string())
+}
+
+/// Back to the automatic size.
+#[tauri::command]
+fn reset_window_size(app: tauri::AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(window_size::reset).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_window_state(app: tauri::AppHandle) -> Result<window_size::Shown, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(window_size::shown());
+    })
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
+}
+
 fn show_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -1196,6 +1222,9 @@ fn main() {
             get_ui_settings,
             set_ui_setting,
             get_exe_path,
+            fit_window,
+            reset_window_size,
+            get_window_state,
             get_shortcuts,
             set_volume_device,
             set_shortcut,
@@ -1417,6 +1446,9 @@ fn main() {
             remote.set_host(Box::new(PhoneHost(app.handle().clone())));
 
             follow_visibility(app.handle())?;
+            if let Some(w) = app.get_webview_window("main") {
+                window_size::watch(w.gtk_window()?, app.handle().clone());
+            }
             if std::env::args().any(|a| a == "--minimized") {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
@@ -1442,6 +1474,7 @@ fn main() {
         .expect("error building linuxmeeter")
         .run(move |_app, event| {
             if let tauri::RunEvent::Exit = event {
+                window_size::flush();
                 control_api.stop();
                 if let Some(server) = &control_server {
                     server.stop();

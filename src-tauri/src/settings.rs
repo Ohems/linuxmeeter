@@ -40,6 +40,9 @@ pub struct Settings {
     /// Global shortcuts: ctl action ("toggle-mute strip:3") -> keys ("Ctrl+Alt+M").
     #[serde(default)]
     pub shortcuts: BTreeMap<String, String>,
+    /// The window size the user chose, if any.
+    #[serde(default)]
+    pub window: crate::window_size::Saved,
 }
 
 fn yes() -> bool {
@@ -72,6 +75,7 @@ impl Default for Settings {
             remote_key: String::new(),
             kmix_volume_keys: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
+            window: Default::default(),
         }
     }
 }

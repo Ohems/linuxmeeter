@@ -3,6 +3,8 @@
   import { ipc } from "../lib/ipc";
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
+  import { resetWindowSize } from "../lib/window";
+  import { windowState } from "../lib/state/window.svelte";
   import KeyCapture from "./KeyCapture.svelte";
   import UpdateSection from "./UpdateSection.svelte";
   import RemoteSection from "./RemoteSection.svelte";
@@ -129,6 +131,18 @@
     </header>
 
     <ThemeSection />
+
+    <div class="setting">
+      <div>
+        <div class="label">Window size</div>
+        <div class="hint">
+          {windowState.fitted
+            ? "Fits the strips and buses. Resize or maximize the window and it keeps that instead."
+            : "Yours, also after a restart. FIT makes the window follow the strips and buses again."}
+        </div>
+      </div>
+      <button class="cmd" disabled={windowState.fitted} onclick={() => resetWindowSize()}>{windowState.fitted ? "FITTED" : "FIT"}</button>
+    </div>
 
     <div class="sep"></div>
 
@@ -391,7 +405,7 @@
     color: var(--text-3);
   }
   .toggle:hover,
-  .cmd:hover {
+  .cmd:hover:enabled {
     background: var(--bg-4);
     color: var(--text-1);
   }

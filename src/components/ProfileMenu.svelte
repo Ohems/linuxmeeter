@@ -45,7 +45,7 @@
 
 <div class="wrap" bind:this={root}>
   <button class="chip" title="Profile" aria-haspopup="menu" aria-expanded={open} onclick={() => (open ? close() : (open = true))}>
-    {mixer.profileName}
+    <span class="profile-name">{mixer.profileName}</span>
     <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
       <path d="M2.5 4l2.5 2.5L7.5 4" stroke="currentColor" stroke-width="1.25" />
     </svg>
@@ -100,6 +100,13 @@
   }
   .chip:hover {
     background: var(--bg-4);
+  }
+  .profile-name {
+    display: block;
+    max-width: 20vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .chip svg {
     color: var(--text-3);

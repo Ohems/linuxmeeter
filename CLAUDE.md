@@ -416,8 +416,11 @@ WirePlumber. The phone page shows and changes the rules too.
 - **`mockup/index.html` is the living design spec**; `src/styles/tokens.css` is the
   ported single source of truth for color/layout. Accent is amber `#FFB020`. Use the
   tokens, don't hardcode colors.
-- The window is **non-resizable** and self-sizes: `StripRack.svelte` measures its groups
-  and calls `setContentSize` whenever the strip/bus population changes.
+- The window fits itself to the strips: `StripRack.svelte` measures its groups and calls
+  `fitWindow` whenever the strip/bus population changes. Once the user resizes or maximizes it,
+  `window_size.rs` keeps that in `app.toml` (`[window]`) until Settings → Window size → FIT, and
+  the rack scrolls when the strips do not fit. Dragging the edges is Tauri's (5 px inside an
+  undecorated window, off while maximized); do not put controls or bare scrollbars there.
 - Tauri 2 window APIs silently no-op without `src-tauri/capabilities/default.json`
   granting `core:window:allow-*`. Don't remove or trim that file.
 - WebKitGTK caches Vite modules across dev-server restarts and renders the UI unstyled;

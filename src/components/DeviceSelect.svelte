@@ -95,6 +95,8 @@
     color: var(--text-3);
   }
   .menu {
+    max-height: calc(100vh - 230px);
+    overflow-y: auto;
     position: absolute;
     top: calc(100% + 2px);
     left: 0;

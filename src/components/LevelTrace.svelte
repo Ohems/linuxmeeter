@@ -55,4 +55,7 @@
     width: 200px;
     height: 26px;
   }
+  @media (max-width: 1000px) {
+    .cursor, canvas { display: none; }
+  }
 </style>

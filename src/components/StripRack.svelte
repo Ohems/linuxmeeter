@@ -1,6 +1,7 @@
 <script lang="ts">
   import { mixer } from "../lib/state/mixer.svelte";
-  import { setContentSize } from "../lib/window";
+  import { fitWindow } from "../lib/window";
+  import { windowState } from "../lib/state/window.svelte";
   import InputStrip from "./InputStrip.svelte";
   import BusStrip from "./BusStrip.svelte";
   import RackGlow from "./RackGlow.svelte";
@@ -20,29 +21,30 @@
   let channels = $derived(mixer.strips.length + mixer.buses.length);
 
   const WINDOW_H = 800;
-  let rack: HTMLElement;
+  let desk: HTMLElement;
 
-  // The window is non-resizable; fit it to the strip content whenever the
-  // strip/bus population changes.
+  // Tell the window what the strips need whenever the strip/bus population
+  // changes; it follows unless the user chose a size.
   $effect(() => {
     void mixer.strips.length;
     void mixer.buses.length;
-    if (!rack) return;
+    if (!desk) return;
     requestAnimationFrame(() => {
-      const groups = Array.from(rack.querySelectorAll<HTMLElement>(".group"));
+      const groups = Array.from(desk.querySelectorAll<HTMLElement>(".group"));
       if (groups.length === 0) return;
-      const css = getComputedStyle(rack); // differs between themes
-      const width = 
+      const css = getComputedStyle(desk); // differs between themes
+      const width =
         groups.reduce((sum, g) => sum + g.offsetWidth, 0) +
         parseFloat(css.columnGap) * (groups.length - 1) +
         parseFloat(css.paddingLeft) +
         parseFloat(css.paddingRight);
-      void setContentSize(width, WINDOW_H);
+      void fitWindow(width, WINDOW_H);
     });
   });
 </script>
 
-<main class="rack" bind:this={rack}>
+<main class="rack">
+ <div class="desk" class:centered={!windowState.fitted} bind:this={desk}>
   {#if themeOf(ui.theme).glow}<RackGlow />{/if}
   <section class="group">
     <div class="grouplabel">
@@ -86,18 +88,43 @@
       {/each}
     </div>
   </section>
+ </div>
 </main>
 
 <style>
   .rack {
-    position: relative;
     flex: 1;
+    background: var(--bg-1);
+    min-height: 0;
+    overflow: auto;
+  }
+  /* The window's outer 5 px resize it. Keep half of each bar inside that. */
+  .rack::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
+  .rack::-webkit-scrollbar-thumb {
+    border: 0 solid transparent;
+    border-right-width: 6px;
+    background-clip: padding-box;
+  }
+  .rack::-webkit-scrollbar-thumb:horizontal {
+    border-width: 0 0 6px;
+  }
+  .desk {
+    position: relative;
     display: flex;
     align-items: stretch;
+    width: max-content;
+    min-width: 100%;
+    min-height: 100%;
     gap: 16px;
     padding: 16px;
-    background: var(--bg-1);
-    overflow: hidden;
+    box-sizing: border-box;
+  }
+  /* In a size the user chose, the spare room goes to both sides. */
+  .desk.centered {
+    justify-content: center;
   }
   .group {
     position: relative;

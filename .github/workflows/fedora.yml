@@ -107,6 +107,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.rpm.outputs.release }}
+          # As in release.yml, in case this job gets there first.
+          name: linuxmeeter ${{ needs.rpm.outputs.release }}
+          target_commitish: ${{ github.sha }}
+          body_path: packaging/release/NOTES.md
           files: rpm/*.rpm
       - name: Edge files
         run: |

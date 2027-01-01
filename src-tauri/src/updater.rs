@@ -73,12 +73,19 @@ impl Platform {
                 ids.push_str(&v.trim_matches('"').to_lowercase());
             }
         }
+        // RHEL and its rebuilds are "like fedora" but too old for the package.
+        // Not by ID_LIKE=rhel: Nobara, a real Fedora, has that too.
+        let rhel = text.lines().any(|l| {
+            l.strip_prefix("PLATFORM_ID=")
+                .is_some_and(|v| v.trim_matches('"').starts_with("platform:el"))
+                || l.trim_end().replace('"', "") == "ID=amzn"
+        });
         let has = |id: &str| ids.split_whitespace().any(|w| w == id);
         if has("arch") {
             Platform::Arch
         } else if has("debian") || has("ubuntu") {
             Platform::Debian
-        } else if has("fedora") {
+        } else if has("fedora") && !rhel {
             Platform::Fedora
         } else {
             Platform::Unsupported
@@ -460,10 +467,18 @@ got=${got%% *}
 [ "$got" = "$want" ] || exit 3
 chmod 755 "$dir"
 chmod 644 "$pkg"
+# dnf would otherwise leave its state files unreadable for normal users.
+umask 022
 case $kind in
   arch) pacman -U --noconfirm "$pkg" ;;
   debian) DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$pkg" ;;
-  fedora) dnf install -y "$pkg" ;;
+  fedora)
+    # "install" skips another build of the version that is already installed.
+    if rpm -q "$(rpm -qp --qf '%{NEVRA}' "$pkg")" >/dev/null 2>&1; then
+      dnf reinstall -y "$pkg"
+    else
+      dnf install -y "$pkg"
+    fi ;;
 esac
 "#;
 
@@ -526,6 +541,16 @@ mod tests {
         assert_eq!(
             Platform::from_os_release("ID=nobara\nID_LIKE=\"rhel centos fedora\"\n"),
             Platform::Fedora
+        );
+        assert_eq!(
+            Platform::from_os_release(
+                "ID=\"almalinux\"\nID_LIKE=\"rhel centos fedora\"\nPLATFORM_ID=\"platform:el10\"\n"
+            ),
+            Platform::Unsupported
+        );
+        assert_eq!(
+            Platform::from_os_release("ID=\"amzn\"\nID_LIKE=\"fedora\"\n"),
+            Platform::Unsupported
         );
         assert_eq!(
             Platform::from_os_release("ID=opensuse-tumbleweed\nID_LIKE=\"opensuse suse\"\n"),
@@ -672,8 +697,8 @@ mod tests {
         assert_eq!(c.get_args().last().unwrap(), "fedora");
     }
 
-    /// Runs the root-side script as this user, with a fake `pacman` that
-    /// records what it was given: the digest is checked on the private copy,
+    /// Runs the root-side script as this user, with fake package managers that
+    /// record what they were given: the digest is checked on the private copy,
     /// and a mismatch never reaches the package manager.
     #[test]
     fn install_script_checks_the_copy_it_installs() {
@@ -682,42 +707,65 @@ mod tests {
         let bin = tmp.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let log = tmp.join("log");
-        let fake = bin.join("pacman");
-        std::fs::write(
-            &fake,
-            format!(
-                "#!/bin/sh\nfor a; do f=$a; done\nsha256sum \"$f\" > {}\n",
-                log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        let pkg = tmp.join("linuxmeeter-edge-x86_64.pkg.tar.zst");
+        let fake = |name: &str, script: String| {
+            let f = bin.join(name);
+            std::fs::write(&f, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        };
+        for tool in ["pacman", "apt-get", "dnf"] {
+            fake(
+                tool,
+                format!(
+                    "for a; do f=$a; done\n{{ sha256sum \"$f\"; umask; echo {tool} \"$1\"; }} > {}",
+                    log.display()
+                ),
+            );
+        }
+        // "rpm -qp" names the package, "rpm -q" says whether it is installed.
+        fake(
+            "rpm",
+            "[ \"$1\" = -qp ] && echo pkg-1 || exit \"$NOT_INSTALLED\"".into(),
+        );
+        let pkg = tmp.join("linuxmeeter-package");
         std::fs::write(&pkg, b"the package").unwrap();
         let sha = hex(&Sha256::digest(b"the package"));
         let path = format!("{}:/usr/bin:/bin", bin.display());
-        let run = |want: &str| {
+        let run = |want: &str, kind: &str, not_installed: &str| {
             std::process::Command::new(SH)
                 .args(["-c", INSTALL_SCRIPT, "linuxmeeter-update"])
                 .arg(&pkg)
-                .args([want, "arch"])
+                .args([want, kind])
                 .env("PATH", &path)
+                .env("NOT_INSTALLED", not_installed)
                 .status()
                 .unwrap()
                 .code()
         };
 
-        assert_eq!(run(&"0".repeat(64)), Some(EXIT_CHECKSUM));
-        assert!(!log.exists(), "a mismatching package must not be installed");
+        for (kind, not_installed, call) in [
+            ("arch", "1", "pacman -U"),
+            ("debian", "1", "apt-get install"),
+            ("fedora", "1", "dnf install"),
+            ("fedora", "0", "dnf reinstall"),
+        ] {
+            assert_eq!(
+                run(&"0".repeat(64), kind, not_installed),
+                Some(EXIT_CHECKSUM)
+            );
+            assert!(!log.exists(), "a mismatching package must not be installed");
 
-        assert_eq!(run(&sha), Some(0));
-        let seen = std::fs::read_to_string(&log).unwrap();
-        assert!(seen.starts_with(&sha), "{seen}");
-        assert!(
-            !seen.contains(&tmp.display().to_string()),
-            "installed the user's file, not the copy: {seen}"
-        );
+            assert_eq!(run(&sha, kind, not_installed), Some(0));
+            let seen = std::fs::read_to_string(&log).unwrap();
+            assert!(seen.starts_with(&sha), "{seen}");
+            assert!(
+                !seen.contains(&tmp.display().to_string()),
+                "installed the user's file, not the copy: {seen}"
+            );
+            assert!(seen.contains("\n0022\n"), "umask: {seen}");
+            assert!(seen.trim_end().ends_with(call), "{seen}");
+            std::fs::remove_file(&log).unwrap();
+        }
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

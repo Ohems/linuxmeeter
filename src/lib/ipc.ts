@@ -62,7 +62,7 @@ export interface UpdateAsset {
 }
 export interface UpdateInfo {
   channel: UpdateChannel;
-  platform: "arch" | "debian" | "unsupported";
+  platform: "arch" | "debian" | "fedora" | "unsupported";
   currentVersion: string;
   currentSha: string;
   available: boolean;

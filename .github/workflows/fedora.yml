@@ -1,0 +1,123 @@
+name: Fedora
+
+# Build linuxmeeter on Fedora, package it as an .rpm, install that with dnf on
+# each supported Fedora release, and smoke-test it like debian.yml does. On
+# main, the .rpm is then attached to the release for the current version and to
+# the rolling "edge" pre-release.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    runs-on: ubuntu-latest
+    # The oldest supported release: what is built here also runs on newer ones.
+    container: registry.fedoraproject.org/fedora:44
+    outputs:
+      release: ${{ steps.ver.outputs.release }}
+      build: ${{ steps.ver.outputs.build }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            git gcc gcc-c++ make clang clang-devel pkgconf-pkg-config rpm-build rust cargo nodejs pnpm \
+            pipewire-devel webkit2gtk4.1-devel gtk3-devel \
+            libayatana-appindicator-gtk3-devel librsvg2-devel dbus-devel
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version
+        id: ver
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          V=$(sed -n 's/^pkgver=//p' packaging/release/PKGBUILD)
+          echo "release=$V" >> "$GITHUB_OUTPUT"
+          echo "build=$V.r$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          LM_BUILD_SHA: ${{ github.sha }}
+          LM_BUILD_VERSION: ${{ steps.ver.outputs.build }}
+        run: |
+          pnpm install --frozen-lockfile --config.strict-dep-builds=false
+          pnpm tauri build --no-bundle
+      - name: Package
+        run: |
+          RPM=$(packaging/fedora/build-rpm.sh "${{ steps.ver.outputs.build }}" | tail -1)
+          rpm -qpi --requires "$RPM"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linuxmeeter-rpm
+          path: target/fedora/*.rpm
+          if-no-files-found: error
+
+  install:
+    needs: rpm
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [44, 45]
+    container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linuxmeeter-rpm
+          path: rpm
+      - name: Install with dnf (checks the dependencies resolve)
+        run: |
+          # On its own and without weak dependencies, so that a missing
+          # dependency of ours is not hidden by what the smoke test needs.
+          dnf install -y --setopt=install_weak_deps=False ./rpm/*.rpm
+          dnf install -y --setopt=install_weak_deps=False xorg-x11-server-Xvfb dbus-daemon python3 procps-ng
+      - name: Smoke test
+        run: dbus-run-session -- packaging/debian/smoke-test.sh
+
+  publish:
+    needs: [rpm, install]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: linuxmeeter-rpm
+          path: rpm
+      - name: Is this version released?
+        id: rel
+        env:
+          V: ${{ needs.rpm.outputs.release }}
+        run: |
+          # As in debian.yml: attach to the release only if it exists or is
+          # being created (by the Release workflow) for this commit.
+          if ! git rev-parse -q --verify "refs/tags/$V" >/dev/null ||
+             [ "$(git rev-list -n1 "$V")" = "$GITHUB_SHA" ]; then
+            echo "attach=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Attach to the release
+        if: steps.rel.outputs.attach == 'yes'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.rpm.outputs.release }}
+          files: rpm/*.rpm
+      - name: Edge files
+        run: |
+          cp rpm/*.rpm linuxmeeter-edge.x86_64.rpm
+          echo "$GITHUB_SHA ${{ needs.rpm.outputs.build }}" > linuxmeeter-edge-fedora.sha
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: edge
+          name: linuxmeeter edge (newest main)
+          prerelease: true
+          make_latest: false
+          files: |
+            linuxmeeter-edge.x86_64.rpm
+            linuxmeeter-edge-fedora.sha

@@ -43,13 +43,23 @@ pub enum Channel {
 pub enum Platform {
     Arch,
     Debian,
+    Fedora,
     Unsupported,
 }
 
 impl Platform {
     pub fn detect() -> Self {
         let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-        Self::from_os_release(&text)
+        Self::from_system(&text, Path::new(OSTREE_BOOTED).exists())
+    }
+
+    /// Image-based systems (Silverblue, Kinoite, Bazzite) have a read-only
+    /// /usr: dnf cannot install there, and layered packages need a reboot.
+    fn from_system(os_release: &str, ostree: bool) -> Self {
+        match Self::from_os_release(os_release) {
+            Platform::Fedora if ostree => Platform::Unsupported,
+            p => p,
+        }
     }
 
     fn from_os_release(text: &str) -> Self {
@@ -68,6 +78,8 @@ impl Platform {
             Platform::Arch
         } else if has("debian") || has("ubuntu") {
             Platform::Debian
+        } else if has("fedora") {
+            Platform::Fedora
         } else {
             Platform::Unsupported
         }
@@ -77,6 +89,7 @@ impl Platform {
         match self {
             Platform::Arch => Some("linuxmeeter-edge-x86_64.pkg.tar.zst"),
             Platform::Debian => Some("linuxmeeter-edge_amd64.deb"),
+            Platform::Fedora => Some("linuxmeeter-edge.x86_64.rpm"),
             Platform::Unsupported => None,
         }
     }
@@ -85,6 +98,7 @@ impl Platform {
         match self {
             Platform::Arch => Some("linuxmeeter-edge-arch.sha"),
             Platform::Debian => Some("linuxmeeter-edge-debian.sha"),
+            Platform::Fedora => Some("linuxmeeter-edge-fedora.sha"),
             Platform::Unsupported => None,
         }
     }
@@ -95,6 +109,7 @@ impl Platform {
             && match self {
                 Platform::Arch => name.ends_with("-x86_64.pkg.tar.zst"),
                 Platform::Debian => name.ends_with("_amd64.deb"),
+                Platform::Fedora => name.ends_with(".x86_64.rpm"),
                 Platform::Unsupported => false,
             }
     }
@@ -312,7 +327,7 @@ pub async fn install(
     progress: impl Fn(&str),
 ) -> Result<(), String> {
     if platform == Platform::Unsupported {
-        return Err("updates can be installed on Arch and Debian; download the package from the releases page".into());
+        return Err("updates can be installed on Arch, Debian and Fedora (not its Atomic editions); download the package from the releases page".into());
     }
     if platform != Platform::detect() {
         return Err(
@@ -414,13 +429,15 @@ fn verify_digest(bytes: &[u8], digest: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// Exists while an rpm-ostree/bootc system is running.
+const OSTREE_BOOTED: &str = "/run/ostree-booted";
 const PKEXEC: &str = "/usr/bin/pkexec";
 const SH: &str = "/bin/sh";
 const EXIT_CHECKSUM: i32 = 3;
 const EXIT_NO_TOOL: i32 = 4;
 
 /// Runs as root under pkexec (which resets PATH and the environment).
-/// $1 = the downloaded file, $2 = its expected SHA-256, $3 = arch|debian.
+/// $1 = the downloaded file, $2 = its expected SHA-256, $3 = arch|debian|fedora.
 /// Copies the file into a root-only directory, checks the digest on that
 /// copy, and installs the copy — the user-owned original is never read by
 /// the package manager.
@@ -429,6 +446,7 @@ src=$1; want=$2; kind=$3
 case $kind in
   arch) tool=pacman ;;
   debian) tool=apt-get ;;
+  fedora) tool=dnf ;;
   *) exit 2 ;;
 esac
 command -v "$tool" >/dev/null 2>&1 || exit 4
@@ -445,6 +463,7 @@ chmod 644 "$pkg"
 case $kind in
   arch) pacman -U --noconfirm "$pkg" ;;
   debian) DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$pkg" ;;
+  fedora) dnf install -y "$pkg" ;;
 esac
 "#;
 
@@ -454,6 +473,7 @@ esac
 fn install_command(platform: Platform, path: &Path, sha256: &str) -> std::process::Command {
     let kind = match platform {
         Platform::Arch => "arch",
+        Platform::Fedora => "fedora",
         _ => "debian",
     };
     let mut c = std::process::Command::new(PKEXEC);
@@ -502,9 +522,24 @@ mod tests {
             Platform::from_os_release("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n"),
             Platform::Debian
         );
+        assert_eq!(Platform::from_os_release("ID=fedora\n"), Platform::Fedora);
         assert_eq!(
-            Platform::from_os_release("ID=fedora\n"),
+            Platform::from_os_release("ID=nobara\nID_LIKE=\"rhel centos fedora\"\n"),
+            Platform::Fedora
+        );
+        assert_eq!(
+            Platform::from_os_release("ID=opensuse-tumbleweed\nID_LIKE=\"opensuse suse\"\n"),
             Platform::Unsupported
+        );
+    }
+
+    #[test]
+    fn image_based_fedora_is_unsupported() {
+        let bazzite = "ID=bazzite\nID_LIKE=\"fedora\"\n";
+        assert_eq!(Platform::from_system(bazzite, true), Platform::Unsupported);
+        assert_eq!(
+            Platform::from_system("ID=fedora\n", false),
+            Platform::Fedora
         );
     }
 
@@ -515,6 +550,9 @@ mod tests {
         assert!(!Platform::Arch.matches_stable_asset("linuxmeeter_0.4.1_amd64.deb"));
         assert!(Platform::Debian.matches_stable_asset("linuxmeeter_0.4.1+r3_amd64.deb"));
         assert!(!Platform::Debian.matches_stable_asset("linuxmeeter-0.4.1-x86_64.tar.gz"));
+        assert!(Platform::Fedora.matches_stable_asset("linuxmeeter-0.4.1.r3-1.x86_64.rpm"));
+        assert!(!Platform::Fedora.matches_stable_asset("linuxmeeter-edge.x86_64.rpm"));
+        assert!(!Platform::Fedora.matches_stable_asset("linuxmeeter-0.4.1-x86_64.tar.gz"));
     }
 
     fn asset(name: &str, url: &str, digest: Option<&str>) -> Asset {
@@ -546,6 +584,13 @@ mod tests {
             Some(&d),
         );
         assert!(validate_asset(Platform::Debian, &a).is_ok());
+        let a = asset(
+            "linuxmeeter-edge.x86_64.rpm",
+            &format!("{DL}/edge/linuxmeeter-edge.x86_64.rpm"),
+            Some(&d),
+        );
+        assert!(validate_asset(Platform::Fedora, &a).is_ok());
+        assert!(validate_asset(Platform::Arch, &a).is_err());
     }
 
     #[test]
@@ -623,6 +668,8 @@ mod tests {
         assert_eq!(&args[4..], ["/x/p.pkg.tar.zst", "ff", "arch"]);
         let c = install_command(Platform::Debian, Path::new("/x/p.deb"), "ff");
         assert_eq!(c.get_args().last().unwrap(), "debian");
+        let c = install_command(Platform::Fedora, Path::new("/x/p.rpm"), "ff");
+        assert_eq!(c.get_args().last().unwrap(), "fedora");
     }
 
     /// Runs the root-side script as this user, with a fake `pacman` that

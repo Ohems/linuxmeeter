@@ -9,7 +9,7 @@ This is a fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeet
 with as many strips and buses as you need, renaming, profile switching, a
 12-point EQ (also on the speaker and headphone outputs), gain-reduction displays, global shortcuts, a phone remote, desktop
 notifications, a microphone warning tone, volume keys that follow the profile's
-hardware output, a helper for crackling wireless headsets, backups, in-app updates, and packages for Arch and Debian.
+hardware output, a helper for crackling wireless headsets, backups, in-app updates, and packages for Arch, Debian and Fedora.
 
 ![linuxmeeter](docs/screenshot.png)
 
@@ -38,7 +38,13 @@ sudo pacman -U linuxmeeter-*.pkg.tar.zst
 sudo apt install ./linuxmeeter_*_amd64.deb
 ```
 
-Both pull in what they need (PipeWire, WirePlumber, `lsp-plugins-lv2`,
+**Fedora 44 and newer** — `linuxmeeter-*.x86_64.rpm`:
+
+```sh
+sudo dnf install ./linuxmeeter-*.x86_64.rpm
+```
+
+They pull in what they need (PipeWire, WirePlumber, `lsp-plugins-lv2`,
 WebKitGTK 4.1, GTK 3, the Ayatana tray library). Other distributions: build
 from source (below).
 
@@ -125,9 +131,9 @@ from source (below).
 - **Any window size** — the window fits itself to the channels until you resize or
   maximize it; then it keeps your size (Settings → Window size → FIT goes back)
 - **Updates in the app** — a banner in the window tells you when there is a new
-  version, and one click installs it (Arch and Debian; password prompt, then a
-  restart). Settings → Updates checks by hand and picks what to follow: the
-  releases, or every push to main
+  version, and one click installs it (Arch, Debian and Fedora, but not
+  Fedora's Atomic editions; password prompt, then a restart). Settings → Updates
+  checks by hand and picks what to follow: the releases, or every push to main
 - **Clock helper** — a device that crackles or sounds like a robot because it
   follows another device's clock (common with wireless USB headsets) is
   detected; one click lets it set the clock instead — or, if what it follows
@@ -196,7 +202,8 @@ since older versions can discard assignments on save.
 ## Requirements
 
 - PipeWire ≥ 1.0 with WirePlumber and filter-chain LV2 support (Arch:
-  `pipewire-audio`; Debian: `libspa-0.2-modules`)
+  `pipewire-audio`; Debian: `libspa-0.2-modules`; Fedora:
+  `pipewire-module-filter-chain-lv2`)
 - `lsp-plugins-lv2` (gate/compressor/EQ/limiter DSP)
 - `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator` (UI shell + tray)
 - For in-app global shortcuts: KDE Plasma (its `kglobalaccel` service)
@@ -228,9 +235,10 @@ Arch users: see `packaging/PKGBUILD` (git build) or `packaging/release/PKGBUILD`
 - CI runs the unit tests and `make test-audio` (real PipeWire, real LSP
   plugins) in an Arch container on every push, and on Debian trixie builds
   the `.deb` (`packaging/debian/build-deb.sh`), installs it with apt and
-  smoke-tests it with WirePlumber (`packaging/debian/smoke-test.sh`). A push
+  smoke-tests it with WirePlumber (`packaging/debian/smoke-test.sh`). The `.rpm` is built on Fedora 44
+  (`packaging/fedora/build-rpm.sh`) and tested the same way on 44 and 45. A push
   to `main` with a new version in `packaging/release/PKGBUILD` publishes a
-  release with both packages.
+  release with all three packages.
 
 ## Local control
 

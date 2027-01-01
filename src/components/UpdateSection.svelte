@@ -65,7 +65,7 @@
     <button class="cmd" onclick={check}>RETRY</button>
   {:else if info}
     {#if info.platform === "unsupported"}
-      <span class="msg">Automatic updates work on Arch and Debian. Newest: {info.latest || "—"}</span>
+      <span class="msg">Automatic updates work on Arch, Debian and Fedora (not Atomic). Newest: {info.latest || "—"}</span>
     {:else if info.available}
       <span class="msg new">{info.latest} is available</span>
       <button class="cmd" onclick={() => ipc.openReleasePage(info!.releaseUrl)}>NOTES</button>

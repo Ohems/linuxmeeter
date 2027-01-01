@@ -122,6 +122,8 @@ from source (below).
 
   <img src="docs/screenshot-phone.png" alt="Phone remote" width="600">
 
+- **Any window size** — the window fits itself to the channels until you resize or
+  maximize it; then it keeps your size (Settings → Window size → FIT goes back)
 - **Updates in the app** — a banner in the window tells you when there is a new
   version, and one click installs it (Arch and Debian; password prompt, then a
   restart). Settings → Updates checks by hand and picks what to follow: the

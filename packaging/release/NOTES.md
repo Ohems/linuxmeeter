@@ -1,5 +1,10 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.24
+
+- **The window can be resized and maximized** (by josh-hemphill). Drag an edge or a corner, or use the new button in the title bar. linuxmeeter remembers the size, also after a restart. Taller windows get longer faders; when the channels do not fit, the mixer scrolls.
+- If you never resize it, nothing changes: the window still fits itself to the channels. Settings → Window size → FIT goes back to that.
+
 ## New in 0.6.23
 
 - **Noise suppression (RNNoise)** for every input strip: DYN → NOISE SUPPRESSION → ON. It takes fans, hum and hiss out from behind a voice, before the gate and the compressor. Meant for microphones and calls; music suffers from it. Off by default, saved per profile, also on the phone page and as `linuxmeeter ctl toggle-denoise <strip>`. While it is on, that strip is 20 ms later; off, it costs neither delay nor CPU time.

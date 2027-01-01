@@ -710,7 +710,12 @@ fn follow_visibility(app: &tauri::AppHandle) -> tauri::Result<()> {
     visibility::watch(&w.gtk_window()?, move |visible| {
         WINDOW_METERS.store(visible, std::sync::atomic::Ordering::Relaxed);
         apply_meters(&app.state::<AppData>().cmd_tx);
-        let _ = app.emit("window_visible", visible);
+        // Later, not in here: GTK also calls this while Tauri is taking the window
+        // down (closing it without a tray), and an emit then panics in Tauri.
+        let app = app.clone();
+        gtk::glib::idle_add_local_once(move || {
+            let _ = app.emit("window_visible", visible);
+        });
     });
     Ok(())
 }

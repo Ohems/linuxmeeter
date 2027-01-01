@@ -1,5 +1,9 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.25
+
+- Fixed: on desktops without a tray, closing the window crashed linuxmeeter instead of quitting it cleanly.
+
 ## New in 0.6.24
 
 - **The window can be resized and maximized** (by josh-hemphill). Drag an edge or a corner, or use the new button in the title bar. linuxmeeter remembers the size, also after a restart. Taller windows get longer faders; when the channels do not fit, the mixer scrolls.

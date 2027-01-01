@@ -1,5 +1,9 @@
 Fork of [dslapelis/linuxmeeter](https://github.com/dslapelis/linuxmeeter).
 
+## New in 0.6.26
+
+- **A package for Fedora 44 and newer** (by josh-hemphill): `sudo dnf install ./linuxmeeter-*.x86_64.rpm`. It brings in everything it needs, and updates in the app work there too, as on Arch and Debian. Fedora's Atomic editions (Silverblue, Kinoite, Bazzite) cannot install it.
+
 ## New in 0.6.25
 
 - Fixed: on desktops without a tray, closing the window crashed linuxmeeter instead of quitting it cleanly.

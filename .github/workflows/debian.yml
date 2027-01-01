@@ -77,6 +77,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.deb.outputs.version }}
+          # As in release.yml, in case this job gets there first.
+          name: linuxmeeter ${{ steps.deb.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          body_path: packaging/release/NOTES.md
           files: ${{ steps.deb.outputs.path }}
       - name: Edge files
         if: github.ref == 'refs/heads/main'

@@ -26,13 +26,26 @@
       ? []
       : mixer.devices.filter((d) => d.mediaClass === "Audio/Sink").map((d) => ({ value: d.nodeName, label: d.description })),
   );
-  let deviceDisplay = $derived(
-    isVirtual
-      ? "virtual source"
-      : (mixer.devices.find((d) => d.nodeName === bus.targetHwKey)?.description ?? bus.targetHwKey ?? "—"),
+  // The engine reports whether the target sink is present; the published
+  // device list only covers alsa_/bluez_ hardware, so list membership alone
+  // cannot tell "unplugged" apart from "bound to a node the list filters out".
+  let deviceDisplay = $derived.by(() => {
+    if (isVirtual) return "virtual source";
+    const live = mixer.devices.find((d) => d.nodeName === bus.targetHwKey)?.description;
+    if (live) return live;
+    const name = bus.targetLabel ?? bus.targetHwKey;
+    if (!name) return "—";
+    return bus.targetPresent ? name : `${name} (disconnected)`;
+  });
+  // Dead-stream badge: "Unplugged" when the target is simply absent, the
+  // default "Error" when the stream itself failed to initialize.
+  let errorBadge = $derived(
+    !isVirtual && !bus.online && !bus.targetPresent
+      ? { text: "Unplugged", title: "Output device unplugged — audio resumes when it returns" }
+      : undefined,
   );
-  // Channel row for the header: a dead stream (module failed to load) shows
-  // "Error" (0); virtual (B) buses are stereo sources (2); A buses show the
+  // Channel row for the header: a dead stream shows the dead-stream badge
+  // (0); virtual (B) buses are stereo sources (2); A buses show the
   // target device's channel count (picker when more than two).
   let channelCount = $derived.by(() => {
     if (!bus.online) return 0;
@@ -51,6 +64,7 @@
     deviceDisabled={isVirtual}
     ondevicechange={(v) => mixer.setBusTarget(bus.id, v, null)}
     {channelCount}
+    {errorBadge}
     showChannels={ui.settings.channelSelectors}
     channels={bus.channels ?? null}
     onchannelchange={(v) => {

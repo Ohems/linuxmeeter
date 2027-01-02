@@ -62,6 +62,7 @@ pub fn carry_bus_targets(p: &mut Profile, running: &[BusState]) {
     for b in p.buses.iter_mut().filter(|b| b.target_hw_key.is_some()) {
         if let Some(r) = hw().find(|r| r.id == b.id).or_else(|| hw().find(|r| r.label == b.label)) {
             b.target_hw_key = r.target_hw_key.clone();
+            b.target_label = r.target_label.clone();
             b.channels = r.channels;
         }
     }
@@ -181,13 +182,17 @@ pub fn delete_profile(name: &str) -> io::Result<()> {
 fn sanitize(p: &mut Profile) {
     for s in &mut p.strips {
         s.solo = false;
-        // `online` is recomputed against the live registry at build time.
+        // `online` and `hw_present` are recomputed against the live registry
+        // at build time.
         s.online = s.kind == StripKind::Virtual;
+        s.hw_present = s.kind == StripKind::Virtual;
         // Older EQ layouts (4 bands, or 4 panel + 4 color in one list).
         s.eq.migrate();
     }
     for b in &mut p.buses {
         b.online = true;
+        // A buses start with their target unseen; B buses have none.
+        b.target_present = b.target_hw_key.is_none();
         b.eq.migrate();
     }
 }
@@ -219,8 +224,10 @@ mod tests {
             kind,
             label: "Test".into(),
             hw_key: (kind == StripKind::Hardware).then(|| "alsa_input.usb-foo".to_string()),
+            hw_label: None,
             channels: None,
             online: true,
+            hw_present: true,
             gain_db: -6.0,
             mute: false,
             solo: false,
@@ -242,8 +249,10 @@ mod tests {
                 id: BusId::A1,
                 label: "Speakers".into(),
                 target_hw_key: Some("alsa_output.hdmi".into()),
+                target_label: None,
                 channels: None,
                 online: false,
+                target_present: true,
                 gain_db: 0.0,
                 mute: false,
                 limiter: LimiterParams::default(),
@@ -308,18 +317,21 @@ mod tests {
             id,
             label: label.into(),
             target_hw_key: target.map(String::from),
+            target_label: None,
             channels: None,
             online: true,
+            target_present: true,
             gain_db: 0.0,
             mute: false,
             limiter: Default::default(),
             eq: Default::default(),
         };
-        let running = vec![
+        let mut running = vec![
             bus(BusId::A1, "Speakers", Some("alsa_output.pci.analog-stereo")),
             bus(BusId::A3, "TV", Some("alsa_output.gpu.hdmi-stereo-extra2")),
             bus(BusId::B1, "Mic", None),
         ];
+        running[0].target_label = Some("HDMI Output".into());
         let mut p = profile(vec![]);
         p.buses = vec![
             bus(BusId::A1, "Speakers", Some("alsa_output.old")),
@@ -329,6 +341,7 @@ mod tests {
         ];
         carry_bus_targets(&mut p, &running);
         assert_eq!(p.buses[0].target_hw_key.as_deref(), Some("alsa_output.pci.analog-stereo"), "same id");
+        assert_eq!(p.buses[0].target_label.as_deref(), Some("HDMI Output"), "label carried with the target");
         assert_eq!(p.buses[1].target_hw_key.as_deref(), Some("alsa_output.gpu.hdmi-stereo-extra2"), "same label");
         assert_eq!(p.buses[2].target_hw_key.as_deref(), Some("alsa_output.mine"), "no match: own device");
         assert_eq!(p.buses[3].target_hw_key, None, "B buses have no device");
@@ -360,6 +373,13 @@ mod tests {
         );
         assert!(p.strips[1].online, "virtual strips always exist");
         assert!(p.buses[0].online);
+        // The presence flags are runtime state too: reset, then recomputed.
+        assert!(!p.strips[0].hw_present, "hardware device unseen at load");
+        assert!(p.strips[1].hw_present);
+        assert!(
+            !p.buses[0].target_present,
+            "A bus target unseen at load; a B bus would start present"
+        );
     }
 
     /// Profiles written before the color pad existed have only the four
@@ -422,7 +442,11 @@ mod tests {
         p.strips[0].gate.enabled = true;
         p.strips[0].gate.threshold_db = -33.0;
         p.strips[0].channels = Some([2, 3]);
+        p.strips[0].hw_label = Some("USB Mic".into());
+        p.strips[0].hw_present = false;
         p.buses[0].channels = Some([4, lm_protocol::CH_NULL]);
+        p.buses[0].target_label = Some("Speakers".into());
+        p.buses[0].target_present = false;
 
         let text = toml::to_string_pretty(&p).expect("serialize");
         let back: Profile = toml::from_str(&text).expect("deserialize");
@@ -435,10 +459,14 @@ mod tests {
         assert_eq!(back.strips[0].channels, Some([2, 3]));
         assert_eq!(back.buses[0].channels, Some([4, lm_protocol::CH_NULL]));
         assert_eq!(back.strips[0].hw_key.as_deref(), Some("alsa_input.usb-foo"));
+        assert_eq!(back.strips[0].hw_label.as_deref(), Some("USB Mic"));
+        assert!(!back.strips[0].hw_present);
         assert_eq!(
             back.buses[0].target_hw_key.as_deref(),
             Some("alsa_output.hdmi")
         );
+        assert_eq!(back.buses[0].target_label.as_deref(), Some("Speakers"));
+        assert!(!back.buses[0].target_present);
         assert_eq!(back.strips[1].kind, StripKind::Virtual);
     }
 
@@ -501,7 +529,18 @@ releaseMs = 50.0
         // default (first channel pair).
         assert_eq!(back.strips[0].channels, None);
         assert_eq!(back.buses[0].channels, None);
+        // ... and before the cached device names existed, with no label.
+        assert_eq!(back.strips[0].hw_label, None);
+        assert_eq!(back.buses[0].target_label, None);
+        // Presence flags default to false, then sanitize resets them.
+        assert!(!back.strips[0].hw_present);
+        assert!(!back.buses[0].target_present);
         sanitize(&mut back);
+        assert!(back.strips[0].hw_present, "virtual strip present after sanitize");
+        assert!(
+            !back.buses[0].target_present,
+            "A bus target unseen after sanitize"
+        );
         assert_eq!(
             back.strips[0].eq.bands.len(),
             4,

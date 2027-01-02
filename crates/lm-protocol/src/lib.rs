@@ -280,6 +280,11 @@ pub struct StripState {
     pub label: String,
     /// Stable PipeWire identity (`node.name`) of the hardware source, for Hardware strips.
     pub hw_key: Option<String>,
+    /// Last-known friendly name (`node.description`) of the hardware source,
+    /// cached so the UI can keep showing it while the device is unplugged
+    /// instead of falling back to the raw node name.
+    #[serde(default)]
+    pub hw_label: Option<String>,
     /// Which two channels of the hardware source this strip captures, as
     /// 0-based indices into the device's channel order (Pro Audio `AUXn`).
     /// `None` = the first pair (channels 1–2). Any `[a, b]` is allowed, e.g.
@@ -289,6 +294,12 @@ pub struct StripState {
     #[serde(default)]
     pub channels: Option<[u32; 2]>,
     pub online: bool,
+    /// Whether the node this strip captures from is present in the graph.
+    /// Runtime state like `online`: reset on load, recomputed against the
+    /// live registry. Lets the UI tell "device unplugged" apart from
+    /// "stream failed to initialize".
+    #[serde(default)]
+    pub hw_present: bool,
     pub gain_db: f32,
     pub mute: bool,
     pub solo: bool,
@@ -331,6 +342,10 @@ pub struct BusState {
     pub label: String,
     /// `node.name` of the hardware sink this bus feeds (A buses). None = virtual source (B buses).
     pub target_hw_key: Option<String>,
+    /// Last-known friendly name (`node.description`) of the target sink,
+    /// cached so the UI can keep showing it while the device is unplugged.
+    #[serde(default)]
+    pub target_label: Option<String>,
     /// Which two channels of the target sink this bus plays to, as 0-based
     /// indices into the device's channel order. `None` = the first pair.
     /// Any `[a, b]` is allowed, e.g. `[1, 5]` = channels 2 and 6; `[k, k]` =
@@ -339,6 +354,10 @@ pub struct BusState {
     #[serde(default)]
     pub channels: Option<[u32; 2]>,
     pub online: bool,
+    /// Whether the hardware target sink is present in the graph (A buses;
+    /// always true for virtual B buses). Runtime state like `online`.
+    #[serde(default)]
+    pub target_present: bool,
     pub gain_db: f32,
     pub mute: bool,
     pub limiter: LimiterParams,
@@ -875,8 +894,10 @@ mod control_tests {
                 kind: StripKind::Virtual,
                 label: "Music".into(),
                 hw_key: None,
+                hw_label: None,
                 channels: None,
                 online: true,
+                hw_present: true,
                 gain_db: -12.0,
                 mute: false,
                 solo: false,
@@ -890,8 +911,10 @@ mod control_tests {
                 id: BusId::A1,
                 label: "Speakers".into(),
                 target_hw_key: Some("test".into()),
+                target_label: None,
                 channels: None,
                 online: true,
+                target_present: true,
                 gain_db: 0.0,
                 mute: false,
                 limiter: LimiterParams::default(),
@@ -1134,8 +1157,10 @@ mod tests {
             kind,
             label: "Test".into(),
             hw_key: None,
+            hw_label: None,
             channels: None,
             online: true,
+            hw_present: true,
             gain_db: 0.0,
             mute: false,
             solo: false,
@@ -1152,8 +1177,10 @@ mod tests {
             id,
             label: "Test".into(),
             target_hw_key: target.map(String::from),
+            target_label: None,
             channels: None,
             online: true,
+            target_present: true,
             gain_db: 0.0,
             mute: false,
             limiter: LimiterParams::default(),

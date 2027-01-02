@@ -7,7 +7,8 @@ engine state and persistence as the mixer GUI; they do not start another engine.
 It is separate from the `linuxmeeter ctl` socket (`$XDG_RUNTIME_DIR/linuxmeeter.sock`,
 argument-based commands); both drive the same engine, and this API's `get_state`
 also reports what `ctl list` omits: each strip's input device (`hwKey`, with its
-channel pair) and its routes.
+channel pair), device presence (`hwPresent` / `targetPresent`) with the cached
+friendly names (`hwLabel` / `targetLabel`), and its routes.
 
 The socket directory is mode `0700` and the socket is `0600`. Processes running as
 the same user can change mixer state. There is no additional authentication.
@@ -32,8 +33,9 @@ camelCase `AppState` representation. This is a snapshot after the command has
 executed on the engine thread, rather than confirmation that it was merely queued.
 It does not guarantee that hardware has already rendered the new audio or that a
 debounced profile save has reached disk. `get_state` is useful for discovering the
-current strip IDs, bus IDs, labels, input assignments (`hwKey`, `channels`) and
-routes; do not assume every profile uses the same IDs. As in the existing UI state,
+current strip IDs, bus IDs, labels, input assignments (`hwKey`, `channels`),
+device presence (`hwPresent`, `targetPresent`) and routes; do not assume every
+profile uses the same IDs. As in the existing UI state,
 non-finite silence values serialize as null.
 
 An engine/validation error preserves the parsed request ID:

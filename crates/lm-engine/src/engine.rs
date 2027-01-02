@@ -373,6 +373,10 @@ impl Engine {
             })
             .collect();
         devices.sort_by(|a, b| a.node_name.cmp(&b.node_name));
+        // Cache the friendly name of each strip's and bus's device, so the UI
+        // can keep showing it (marked disconnected) while the device is
+        // unplugged instead of falling back to the raw node name.
+        cache_device_labels(&self.model, &mut self.app.strips, &mut self.app.buses);
         self.app.devices = devices;
     }
 
@@ -476,8 +480,10 @@ impl Engine {
                 kind: StripKind::Hardware,
                 label: "Mic".into(),
                 hw_key: Some(src.clone()),
+                hw_label: None,
                 channels: None,
                 online: true,
+                hw_present: true,
                 gain_db: 0.0,
                 mute: false,
                 solo: false,
@@ -499,8 +505,10 @@ impl Engine {
                 kind: StripKind::Virtual,
                 label: label.into(),
                 hw_key: None,
+                hw_label: None,
                 channels: None,
                 online: true,
+                hw_present: true,
                 gain_db: 0.0,
                 mute: false,
                 solo: false,
@@ -561,7 +569,7 @@ impl Engine {
             }
         }
         for b in &self.app.buses {
-            match MeterTap::with_spectrum(self.core.clone(), &format!("b{:?}", b.id).to_lowercase(), self.spectrum.clone()) {
+            match MeterTap::with_spectrum(self.core.clone(), &bus_tap_key(b.id), self.spectrum.clone()) {
                 Ok(tap) => {
                     self.links
                         .set_route(&b.tap_node(), &tap.node_name.clone(), true);
@@ -951,7 +959,7 @@ impl Engine {
     }
 
     fn bus_tap(&self, id: BusId) -> Option<MeterTap> {
-        MeterTap::with_spectrum(self.core.clone(), &format!("b{id:?}").to_lowercase(), self.spectrum.clone())
+        MeterTap::with_spectrum(self.core.clone(), &bus_tap_key(id), self.spectrum.clone())
             .map_err(|e| tracing::warn!("bus tap failed: {e}"))
             .ok()
     }
@@ -1049,8 +1057,10 @@ impl Engine {
             kind,
             label,
             hw_key,
+            hw_label: None,
             channels: None,
             online,
+            hw_present: online,
             gain_db: 0.0,
             mute: false,
             solo: false,
@@ -1186,17 +1196,19 @@ impl Engine {
     fn sync_online(&mut self) -> bool {
         let mut changed = false;
         for s in &mut self.app.strips {
-            let online = match s.kind {
-                // Hardware strip: capture device present AND its own module
-                // node (`.cap`) alive.
-                StripKind::Hardware => {
-                    s.hw_key
-                        .as_deref()
-                        .is_some_and(|k| self.model.node_by_name(k).is_some())
-                        && self.model.node_by_name(&s.control_node()).is_some()
-                }
-                StripKind::Virtual => self.model.node_by_name(&s.node_base()).is_some(),
-            };
+            // Hardware strip: capture device present AND its own module
+            // node (`.cap`) alive. `hw_present` tracks just the device, so
+            // the UI can tell "unplugged" apart from "module failed".
+            let present = strip_device_present(&self.model, s);
+            let online = present
+                && match s.kind {
+                    StripKind::Hardware => self.model.node_by_name(&s.control_node()).is_some(),
+                    StripKind::Virtual => true,
+                };
+            if s.hw_present != present {
+                s.hw_present = present;
+                changed = true;
+            }
             if s.online != online {
                 s.online = online;
                 changed = true;
@@ -1204,8 +1216,16 @@ impl Engine {
         }
         for b in &mut self.app.buses {
             // A buses have a `.in` mix node; B buses are the source node itself.
-            let node = if b.target_hw_key.is_some() { b.in_node() } else { b.node_base() };
-            let online = self.model.node_by_name(&node).is_some();
+            // An A bus also needs its hardware target present: unplugged, the
+            // mix node keeps rendering into nothing, and the strip must not
+            // look live — dimmed with an Error badge, like a hardware strip
+            // whose device vanished.
+            let present = target_present(&self.model, b);
+            let online = bus_online(&self.model, b);
+            if b.target_present != present {
+                b.target_present = present;
+                changed = true;
+            }
             if b.online != online {
                 b.online = online;
                 changed = true;
@@ -1999,18 +2019,47 @@ impl Engine {
 
     fn meter_frame(&mut self) -> lm_protocol::MeterFrame {
         self.seq = self.seq.wrapping_add(1);
-        let bands = |taps: &[MeterTap]| -> Vec<_> {
-            if !self.spectrum.load(std::sync::atomic::Ordering::Relaxed) {
+        // An A bus whose target device is unplugged plays into nothing: report
+        // silence for its taps so live meters never imply audible output,
+        // exactly like a hardware strip whose device vanished. The accumulators
+        // are still drained either way, so no stale peak stays latched for
+        // when the device returns.
+        let silent_buses = silent_bus_ids(&self.model, &self.app.buses);
+        let silent_bus_taps: HashSet<String> = silent_buses
+            .iter()
+            .map(|id| format!("lm.meter.{}", bus_tap_key(*id)))
+            .collect();
+        let spectrum_on = self.spectrum.load(std::sync::atomic::Ordering::Relaxed);
+        let bands = |taps: &[MeterTap], silent: &HashSet<String>| -> Vec<_> {
+            if !spectrum_on {
                 return Vec::new();
             }
-            taps.iter().map(|t| t.accum.drain_bands()).collect()
+            taps.iter()
+                .map(|t| {
+                    let b = t.accum.drain_bands();
+                    if silent.contains(&t.node_name) {
+                        [SILENT_DB as i8; lm_protocol::SPECTRUM_BANDS.len()]
+                    } else {
+                        b
+                    }
+                })
+                .collect()
         };
+        let bus_levels = |t: &MeterTap| {
+            let levels = t.accum.drain();
+            if silent_bus_taps.contains(&t.node_name) {
+                [SILENT_DB; 4]
+            } else {
+                levels
+            }
+        };
+        let no_silent = HashSet::new();
         lm_protocol::MeterFrame {
             seq: self.seq,
-            strip_bands: bands(&self.strip_taps),
-            bus_bands: bands(&self.bus_taps),
+            strip_bands: bands(&self.strip_taps, &no_silent),
+            bus_bands: bands(&self.bus_taps, &silent_bus_taps),
             strips: self.strip_taps.iter().map(|t| t.accum.drain()).collect(),
-            buses: self.bus_taps.iter().map(|t| t.accum.drain()).collect(),
+            buses: self.bus_taps.iter().map(bus_levels).collect(),
             strips_pre: self
                 .app
                 .strips
@@ -2026,9 +2075,15 @@ impl Engine {
                 .buses
                 .iter()
                 .map(|b| {
-                    self.pre_bus_taps
+                    let levels = self
+                        .pre_bus_taps
                         .get(&b.id)
-                        .map_or([SILENT_DB; 4], |t| t.accum.drain())
+                        .map_or([SILENT_DB; 4], |t| t.accum.drain());
+                    if silent_buses.contains(&b.id) {
+                        [SILENT_DB; 4]
+                    } else {
+                        levels
+                    }
                 })
                 .collect(),
         }
@@ -2039,13 +2094,83 @@ fn routes(on: &[BusId]) -> std::collections::BTreeMap<BusId, bool> {
     BusId::ALL.iter().map(|b| (*b, on.contains(b))).collect()
 }
 
+/// Meter-tap key for a bus; MeterTap names the node `lm.meter.<key>`.
+/// Shared by tap construction and the meter frame's offline masking.
+fn bus_tap_key(id: BusId) -> String {
+    format!("b{id:?}").to_lowercase()
+}
+
+/// Whether a bus is online: its own mix/source node must exist, and an A bus
+/// additionally needs its hardware target present — unplugged, the mix node
+/// keeps rendering into nothing and the strip must not look live.
+fn bus_online(model: &GraphModel, b: &BusState) -> bool {
+    let node = if b.target_hw_key.is_some() { b.in_node() } else { b.node_base() };
+    model.node_by_name(&node).is_some() && target_present(model, b)
+}
+
+/// Whether the node a strip captures from is present in the graph.
+/// Hardware strips bind their `hw_key` device node (a missing key counts as
+/// absent, as in `sync_online`); virtual strips bind their own sink node.
+fn strip_device_present(model: &GraphModel, s: &StripState) -> bool {
+    match s.kind {
+        StripKind::Hardware => s
+            .hw_key
+            .as_deref()
+            .is_some_and(|k| model.node_by_name(k).is_some()),
+        StripKind::Virtual => model.node_by_name(&s.node_base()).is_some(),
+    }
+}
+
+/// Whether a bus's hardware target sink is present in the graph.
+/// B buses have no target and count as present.
+fn target_present(model: &GraphModel, b: &BusState) -> bool {
+    b.target_hw_key
+        .as_deref()
+        .map_or(true, |t| model.node_by_name(t).is_some())
+}
+
+/// Buses whose hardware target is missing: they play into nothing, so their
+/// meters read silence, like a hardware strip whose device vanished.
+fn silent_bus_ids(model: &GraphModel, buses: &[BusState]) -> HashSet<BusId> {
+    buses
+        .iter()
+        .filter(|b| b.target_hw_key.is_some() && !target_present(model, b))
+        .map(|b| b.id)
+        .collect()
+}
+
+/// Cache the friendly name of each strip's and bus's device, so the UI can
+/// keep showing it (marked disconnected) while the device is unplugged
+/// instead of falling back to the raw node name. Looked up in the whole
+/// graph, not just the published device list, so a hand-edited profile
+/// pointing at any named node still gets a label. Missing devices keep
+/// their last-known label.
+fn cache_device_labels(model: &GraphModel, strips: &mut [StripState], buses: &mut [BusState]) {
+    for s in strips.iter_mut() {
+        let Some(key) = s.hw_key.clone() else { continue };
+        let Some(n) = model.node_by_name(&key) else { continue };
+        if s.hw_label.as_deref() != Some(n.description.as_str()) {
+            s.hw_label = Some(n.description.clone());
+        }
+    }
+    for b in buses.iter_mut() {
+        let Some(key) = b.target_hw_key.clone() else { continue };
+        let Some(n) = model.node_by_name(&key) else { continue };
+        if b.target_label.as_deref() != Some(n.description.as_str()) {
+            b.target_label = Some(n.description.clone());
+        }
+    }
+}
+
 fn bus(id: BusId, label: &str, target: Option<String>) -> BusState {
     BusState {
         id,
         label: label.into(),
         target_hw_key: target,
+        target_label: None,
         channels: None,
         online: true,
+        target_present: true,
         gain_db: 0.0,
         mute: false,
         limiter: LimiterParams::default(),
@@ -2718,5 +2843,138 @@ mod tests {
     fn closest_port_name_wins() {
         let sinks = ["alsa_output.gpu.hdmi-stereo-extra1", "alsa_output.gpu.hdmi-stereo", "alsa_output.gpu.iec958-stereo"];
         assert_eq!(resolve("alsa_output.gpu.hdmi-stereo-extra2", &sinks).as_deref(), Some("alsa_output.gpu.hdmi-stereo-extra1"));
+    }
+
+    // ---- offline state, meter silencing, and cached device names ----
+
+    fn model(nodes: &[(&str, &str)]) -> super::GraphModel {
+        let mut m = super::GraphModel::default();
+        for (i, (name, description)) in nodes.iter().enumerate() {
+            let id = i as u32 + 1;
+            m.nodes.insert(id, super::NodeInfo {
+                id,
+                serial: 0,
+                name: name.to_string(),
+                description: description.to_string(),
+                media_class: "Audio/Sink".into(),
+                app: String::new(),
+                pcm_device: None,
+            });
+        }
+        m
+    }
+
+    fn strip(id: u32, key: Option<&str>) -> super::StripState {
+        super::StripState {
+            id,
+            kind: if key.is_some() { super::StripKind::Hardware } else { super::StripKind::Virtual },
+            label: "Test".into(),
+            hw_key: key.map(String::from),
+            hw_label: None,
+            channels: None,
+            online: true,
+            hw_present: true,
+            gain_db: 0.0,
+            mute: false,
+            solo: false,
+            denoise: false,
+            routes: Default::default(),
+            gate: Default::default(),
+            comp: Default::default(),
+            eq: Default::default(),
+        }
+    }
+
+    /// The Tascam power-off finding: an A bus whose target is unplugged kept
+    /// looking live while playing into nothing. It must go offline like a
+    /// hardware strip whose device vanished.
+    #[test]
+    fn a_bus_is_offline_while_its_target_is_unplugged() {
+        let a1 = super::bus(super::BusId::A1, "Speakers", Some("alsa_output.usb-tascam".into()));
+        let b1 = super::bus(super::BusId::B1, "Mic", None);
+        // Mix node and target present: online, target flagged present.
+        let m = model(&[("lm.bus.a1.in", ""), ("alsa_output.usb-tascam", "Tascam")]);
+        assert!(super::bus_online(&m, &a1));
+        assert!(super::target_present(&m, &a1));
+        // Target unplugged: offline, even though the mix node still renders.
+        let m = model(&[("lm.bus.a1.in", "")]);
+        assert!(!super::bus_online(&m, &a1));
+        assert!(!super::target_present(&m, &a1));
+        // Mix node gone as well: offline.
+        assert!(!super::bus_online(&model(&[]), &a1));
+        // B buses have no target: their own node is all that matters, and
+        // the target flag stays present.
+        assert!(super::bus_online(&model(&[("lm.bus.b1", "")]), &b1));
+        assert!(!super::bus_online(&model(&[]), &b1));
+        assert!(super::target_present(&model(&[]), &b1));
+    }
+
+    /// The strip-side presence flag tracks just the capture node, so the UI
+    /// can tell an unplugged device apart from a failed module.
+    #[test]
+    fn strip_presence_tracks_the_capture_node() {
+        let hw = strip(1, Some("alsa_input.usb-snowball"));
+        let virt = strip(2, None);
+        // Device node present, then unplugged.
+        let m = model(&[("alsa_input.usb-snowball", "Snowball")]);
+        assert!(super::strip_device_present(&m, &hw));
+        assert!(!super::strip_device_present(&model(&[]), &hw));
+        // A hardware strip with no device key counts as absent.
+        let nokey = super::StripState {
+            kind: super::StripKind::Hardware,
+            ..strip(3, None)
+        };
+        assert!(!super::strip_device_present(&model(&[]), &nokey));
+        // Virtual strips bind their own sink node.
+        assert!(super::strip_device_present(&model(&[("lm.strip.2", "")]), &virt));
+        assert!(!super::strip_device_present(&model(&[]), &virt));
+    }
+
+    /// A bus with a missing target plays into nothing: its meters read
+    /// silence so live meters never imply audible output.
+    #[test]
+    fn bus_meters_are_silent_while_the_target_is_unplugged() {
+        let buses = vec![
+            super::bus(super::BusId::A1, "Speakers", Some("alsa_output.usb-tascam".into())),
+            super::bus(super::BusId::B1, "Mic", None),
+        ];
+        let m = model(&[("alsa_output.usb-tascam", "Tascam")]);
+        assert!(super::silent_bus_ids(&m, &buses).is_empty());
+        let m = model(&[]);
+        assert_eq!(
+            super::silent_bus_ids(&m, &buses),
+            [super::BusId::A1].into_iter().collect()
+        );
+    }
+
+    /// The friendly device name is cached while the device is present and
+    /// kept while it is unplugged, so the UI never falls back to the raw
+    /// `alsa_...` node name.
+    #[test]
+    fn device_labels_are_cached_and_kept_while_unplugged() {
+        let mut strips = vec![strip(1, Some("alsa_input.usb-snowball")), strip(2, None)];
+        let mut buses = vec![
+            super::bus(super::BusId::A1, "Speakers", Some("alsa_output.usb-tascam".into())),
+            super::bus(super::BusId::B1, "Mic", None),
+        ];
+        let m = model(&[
+            ("alsa_input.usb-snowball", "Snowball"),
+            ("alsa_output.usb-tascam", "Tascam US-2x2"),
+        ]);
+        super::cache_device_labels(&m, &mut strips, &mut buses);
+        assert_eq!(strips[0].hw_label.as_deref(), Some("Snowball"));
+        assert_eq!(buses[0].target_label.as_deref(), Some("Tascam US-2x2"));
+        // Virtual strips and B buses never get a label.
+        assert_eq!(strips[1].hw_label, None);
+        assert_eq!(buses[1].target_label, None);
+        // Unplugged: the last-known names stay for the UI to show.
+        super::cache_device_labels(&model(&[]), &mut strips, &mut buses);
+        assert_eq!(strips[0].hw_label.as_deref(), Some("Snowball"));
+        assert_eq!(buses[0].target_label.as_deref(), Some("Tascam US-2x2"));
+        // Back with a changed description: the cache follows.
+        let m = model(&[("alsa_output.usb-tascam", "Tascam (renamed)")]);
+        super::cache_device_labels(&m, &mut strips, &mut buses);
+        assert_eq!(buses[0].target_label.as_deref(), Some("Tascam (renamed)"));
+        assert_eq!(strips[0].hw_label.as_deref(), Some("Snowball"));
     }
 }

@@ -5,10 +5,17 @@
   interface Props {
     devices: DeviceInfo[];
     value: string | null;
+    /** Last-known friendly name, shown instead of the raw node name while
+     * the device is unplugged. */
+    missingLabel?: string | null;
+    /** Engine-computed presence of the bound node; false marks the entry
+     * as not connected. The entry is listed whenever the value is not among
+     * the published devices, so a present but unlisted node still shows. */
+    present?: boolean;
     channels: ChannelPair;
     onchange: (node: string, channels: ChannelPair) => void;
   }
-  let { devices, value, channels, onchange }: Props = $props();
+  let { devices, value, missingLabel = null, present = true, channels, onchange }: Props = $props();
   let count = $derived(devices.find((d) => d.nodeName === value)?.channels ?? 0);
 
   function pick(side: 0 | 1, text: string) {
@@ -22,7 +29,7 @@
 <select class="field" aria-label="Device" value={value ?? ""} onchange={(e) => onchange(e.currentTarget.value, null)}>
   {#each devices as d (d.nodeName)}<option value={d.nodeName}>{d.description}</option>{/each}
   {#if value && !devices.some((d) => d.nodeName === value)}
-    <option value={value}>{value} (not connected)</option>
+    <option value={value}>{missingLabel ?? value}{present ? "" : " (not connected)"}</option>
   {/if}
 </select>
 {#if ui.settings.channelSelectors && count > 2 && value}

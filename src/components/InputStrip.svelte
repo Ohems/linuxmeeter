@@ -26,13 +26,26 @@
       ? mixer.devices.filter((d) => d.mediaClass === "Audio/Source").map((d) => ({ value: d.nodeName, label: d.description }))
       : [],
   );
-  let deviceDisplay = $derived(
-    strip.kind === "hardware"
-      ? (mixer.devices.find((d) => d.nodeName === strip.hwKey)?.description ?? strip.hwKey ?? "—")
-      : `lm.strip.${strip.id}`,
+  // The engine reports whether the capture device is present; the published
+  // device list only covers alsa_/bluez_ hardware, so list membership alone
+  // cannot tell "unplugged" apart from "bound to a node the list filters out".
+  let deviceDisplay = $derived.by(() => {
+    if (strip.kind !== "hardware") return `lm.strip.${strip.id}`;
+    const live = mixer.devices.find((d) => d.nodeName === strip.hwKey)?.description;
+    if (live) return live;
+    const name = strip.hwLabel ?? strip.hwKey;
+    if (!name) return "—";
+    return strip.hwPresent ? name : `${name} (disconnected)`;
+  });
+  // Dead-stream badge: "Unplugged" when the device is simply absent, the
+  // default "Error" when the stream itself failed to initialize.
+  let errorBadge = $derived(
+    strip.kind === "hardware" && !strip.online && !strip.hwPresent
+      ? { text: "Unplugged", title: "Input device unplugged — audio resumes when it returns" }
+      : undefined,
   );
-  // Channel row for the header: a dead stream (module failed to load) shows
-  // "Error" (0); virtual strips are stereo streams (2); hardware strips show
+  // Channel row for the header: a dead stream shows the dead-stream badge
+  // (0); virtual strips are stereo streams (2); hardware strips show
   // the selected device's channel count (picker when more than two).
   let channelCount = $derived.by(() => {
     if (!strip.online) return 0;
@@ -50,6 +63,7 @@
     deviceDisabled={strip.kind === "virtual"}
     ondevicechange={(v) => mixer.setStripDevice(strip.id, v, null)}
     {channelCount}
+    {errorBadge}
     showChannels={ui.settings.channelSelectors}
     channels={strip.channels ?? null}
     onchannelchange={(v) => {

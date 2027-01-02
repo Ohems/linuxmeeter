@@ -15,8 +15,8 @@
     deviceDisabled?: boolean;
     /** Channel picker for the selected device: total channel count. `L:`/`R:`
      * buttons when more than two, a "Mono"/"Stereo" badge at one/two (virtual
-     * strips/buses are stereo streams and report 2), "Error" when the stream
-     * is not functional (0). */
+     * strips/buses are stereo streams and report 2), a dead-stream badge
+     * ("Error", or "Unplugged" when the device is simply absent) at 0. */
     channelCount?: number;
     /** Selected device channels, 0-based; a `null` side is unlinked (`-`),
      * `null` pair = default first pair. */
@@ -24,6 +24,9 @@
     onchannelchange?: (channels: [number | null, number | null] | null) => void;
     /** Master switch (Settings) for the channel row and badges. */
     showChannels?: boolean;
+    /** Badge for a dead stream: text and tooltip. Omitted = the default
+     * "Error" badge with the module-failure tooltip. */
+    errorBadge?: { text: string; title: string };
     /** Double-click the name to rename; omitted = not renamable. */
     onrename?: (label: string) => void;
     /** Extra tooltip line for the name (e.g. the id for shortcuts). */
@@ -48,6 +51,7 @@
     nameTitle,
     onremove,
     removeTitle = "Remove",
+    errorBadge,
   }: Props = $props();
 
   let armed = $state(false);
@@ -156,7 +160,7 @@
           <button class="ch" title="Right channel — click to cycle" onclick={() => bump(1)}>R: {chLabel(chR)}</button>
         </div>
       {:else}
-        <div class="chrow"><span class="chbadge" title="This audio stream failed to initialize (e.g. missing DSP dependencies)">Error</span></div>
+        <div class="chrow"><span class="chbadge" title={errorBadge?.title ?? "This audio stream failed to initialize (e.g. missing DSP dependencies)"}>{errorBadge?.text ?? "Error"}</span></div>
       {/if}
     {/if}
   </div>

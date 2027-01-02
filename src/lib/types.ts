@@ -63,9 +63,13 @@ export interface StripState {
   label: string;
   /** Stable PipeWire identity (node.name) for hardware strips. */
   hwKey: string | null;
+  /** Last-known friendly device name, shown while the device is unplugged. */
+  hwLabel?: string | null;
   /** Which two channels of the hardware device this strip captures, 0-based (null = channels 1–2). */
   channels?: ChannelPair;
   online: boolean;
+  /** Whether the capture device node is present in the graph (engine-computed). */
+  hwPresent: boolean;
   gainDb: number;
   mute: boolean;
   solo: boolean;
@@ -81,9 +85,13 @@ export interface BusState {
   id: BusId;
   label: string;
   targetHwKey: string | null;
+  /** Last-known friendly device name, shown while the device is unplugged. */
+  targetLabel?: string | null;
   /** Which two channels of the target device this bus plays to, 0-based (null = channels 1–2). */
   channels?: ChannelPair;
   online: boolean;
+  /** Whether the target sink node is present in the graph (engine-computed; always true for B buses). */
+  targetPresent: boolean;
   gainDb: number;
   mute: boolean;
   limiter: LimiterParams;

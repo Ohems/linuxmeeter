@@ -66,6 +66,8 @@
         <DevicePicker
           devices={sources}
           value={strip.hwKey}
+          missingLabel={strip.hwLabel}
+          present={strip.hwPresent}
           channels={strip.channels ?? null}
           onchange={(node, ch) => mixer.setStripDevice(strip!.id, node, ch)}
         />
@@ -124,6 +126,8 @@
         <DevicePicker
           devices={sinks}
           value={bus.targetHwKey}
+          missingLabel={bus.targetLabel}
+          present={bus.targetPresent}
           channels={bus.channels ?? null}
           onchange={(node, ch) => mixer.setBusTarget(bus!.id, node, ch)}
         />

@@ -35,8 +35,10 @@ Response (one full strip and one full bus; further array entries marked `…`):
         "kind": "virtual",
         "label": "System",
         "hwKey": null,
+        "hwLabel": null,
         "channels": null,
         "online": true,
+        "hwPresent": true,
         "gainDb": 0.0,
         "mute": false,
         "solo": false,
@@ -63,8 +65,10 @@ Response (one full strip and one full bus; further array entries marked `…`):
         "id": "A1",
         "label": "Speakers",
         "targetHwKey": "alsa_output.lm-test-sink",
+        "targetLabel": "linuxmeeter test sink",
         "channels": null,
         "online": true,
+        "targetPresent": true,
         "gainDb": 0.0,
         "mute": false,
         "limiter": {"enabled": true, "thresholdDb": -1.0, "releaseMs": 50.0},
@@ -102,10 +106,17 @@ Reading it:
 - `hwKey` is the strip's input device (the stable PipeWire `node.name`, null for
   virtual strips) and `channels` the captured channel pair; `targetHwKey` /
   `channels` on a bus are its output device and channel pair (null on B buses).
+  `hwLabel` / `targetLabel` cache the device's last friendly name
+  (`node.description`) so a client can display it while the device is unplugged.
 - `routes` maps every bus ID to whether the strip feeds it — this is what
   `linuxmeeter ctl list` does not show.
-- `online` reflects live device presence; a hardware strip whose device is
-  unplugged stays in the list with `online: false` and its last `hwKey`.
+- `online` says the channel's own stream is live: a hardware strip needs its
+  device node and capture module, an A bus its mix node and target device.
+  `hwPresent` / `targetPresent` isolate the device half (always true on virtual
+  strips and B buses), so a client can tell an unplugged device (`online: false`,
+  presence false) from a stream that failed to initialize (presence true). A
+  hardware strip whose device is unplugged stays in the list with
+  `online: false` and its last `hwKey`.
 - Empty collections may be omitted entirely (e.g. `apps` when no app routing
   rules exist), and non-finite gains (the −∞ silence sentinel) serialize as
   `null`.
